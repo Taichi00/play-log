@@ -21,7 +21,7 @@ import {
   Menu,
   Navigation,
   NamespaceReader,
-  NavigationLink,
+  NavigationDestination,
   NavigationStack,
   Picker,
   ProgressView,
@@ -224,10 +224,11 @@ function PillButton({
 
 type Ctx = {
   data: PlayLogData
-  // Live view of the same data. Pushed NavigationLink destinations keep
-  // the ctx object from when they were created, so ctx.data goes stale
-  // there; reading dataObs.value during render subscribes the page to
-  // updates and always returns the latest data.
+  // Live view of the same data. Pushed destination pages are not
+  // recreated when App re-renders, and reading dataObs.value in a
+  // component body does not subscribe it (Scripting tracks reads
+  // inside JSX); pages use the useData hook, which subscribes
+  // explicitly and forces a re-render on every update.
   dataObs: { value: PlayLogData; setValue: (next: PlayLogData) => void }
   now: number
   update: (next: PlayLogData) => void
@@ -1267,11 +1268,37 @@ function PlayingSheet({
 // ---------- games tab ----------
 
 function GamesTab({ ctx }: { ctx: Ctx }) {
+  // Path-based navigation (KaraokeRecorder style). The initial path
+  // is ["all"], so the tab opens on the all-games list and going back
+  // reveals the entry list (すべてのゲーム / プラットフォーム / ...).
+  // With a bound path, pushes must go through path.setValue, so rows
+  // use onTapGesture + push() instead of NavigationLink destinations.
+  const path = useObservable<string[]>(["all"])
   return (
     <NamespaceReader>
-      {(namespace: any) => <GamesList ctx={ctx} namespace={namespace} />}
+      {(namespace: any) => (
+        <GamesRoot ctx={ctx} namespace={namespace} path={path} />
+      )}
     </NamespaceReader>
   )
+}
+
+// Subscribe the calling page to data changes and return the latest
+// data. Reading dataObs.value in the component body does NOT create
+// a subscription (Scripting tracks reads inside JSX), and pushed
+// destination pages are not recreated when App re-renders, so pages
+// that only read dataObs.value in the body never re-rendered when
+// settings changed from their own toolbar (the filtered-page
+// list/grid toggle bug). An explicit subscribe + tick state forces
+// a re-render on every data update.
+function useData(ctx: Ctx): PlayLogData {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const cb = () => setTick((t) => t + 1)
+    ctx.dataObs.subscribe(cb)
+    return () => ctx.dataObs.unsubscribe(cb)
+  }, [])
+  return ctx.dataObs.value
 }
 
 // ---------- game filtering / sorting / grid ----------
@@ -1341,7 +1368,7 @@ function toggleGameViewMode(ctx: Ctx) {
 // Sort menu + list/grid toggle (+ add button on the main games page).
 // Same shape as KaraokeRecorder's library toolbar.
 function gamesToolbar(ctx: Ctx, onAdd?: () => void) {
-  // Reading dataObs.value here subscribes the calling page, so the
+  // The calling page re-renders on data changes via useData, so the
   // sort checkmark and toggle icon follow changes even in pushed pages.
   const sort = gameSortOf(ctx.dataObs.value)
   const grid = gameViewModeOf(ctx.dataObs.value) === "grid"
@@ -1426,20 +1453,22 @@ function GameRow({
   ctx,
   game,
   namespace,
+  push,
 }: {
   ctx: Ctx
   game: Game
   namespace?: any
+  push: (page: string) => void
 }) {
   const data = ctx.dataObs.value
   return (
-    <NavigationLink
-      destination={
-        <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
-      }
+    <HStack
+      spacing={12}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      contentShape={{ type: "rect", cornerRadius: 0 }}
       contextMenu={gameContextMenu(ctx, game)}
+      onTapGesture={() => push(`game:${game.id}`)}
     >
-      <HStack spacing={12}>
         <ZStack
           matchedTransitionSource={
             namespace ? { id: game.id, namespace } : undefined
@@ -1464,8 +1493,13 @@ function GameRow({
             プレイ中
           </Text>
         ) : null}
-      </HStack>
-    </NavigationLink>
+        <Image
+          systemName="chevron.right"
+          font={13}
+          fontWeight="semibold"
+          foregroundStyle="secondaryLabel"
+        />
+    </HStack>
   )
 }
 
@@ -1473,10 +1507,12 @@ function GameGrid({
   ctx,
   games,
   namespace,
+  push,
 }: {
   ctx: Ctx
   games: Game[]
   namespace?: any
+  push: (page: string) => void
 }) {
   const data = ctx.dataObs.value
   // Cell width assumes a 402pt screen: 402 - 16*2 (page padding)
@@ -1491,18 +1527,14 @@ function GameGrid({
       ]}
     >
       {games.map((game) => (
-        <NavigationLink
-          key={game.id}
-          destination={
-            <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
-          }
-          contextMenu={gameContextMenu(ctx, game)}
-        >
           <VStack
+            key={game.id}
             alignment="leading"
             spacing={6}
             frame={{ width: 118 }}
             contentShape={{ type: "rect", cornerRadius: 10 }}
+            contextMenu={gameContextMenu(ctx, game)}
+            onTapGesture={() => push(`game:${game.id}`)}
           >
             <ZStack
               alignment="topTrailing"
@@ -1536,7 +1568,6 @@ function GameGrid({
             </Text>
             <PlatformBadge platform={game.platform} small />
           </VStack>
-        </NavigationLink>
       ))}
     </LazyVGrid>
   )
@@ -1607,81 +1638,104 @@ function gameMatchesFilter(
   return names.includes(value)
 }
 
-// "プラットフォーム" / "ジャンル" / "メーカー" entry row at the top
-// of the games page, KaraokeRecorder artist-row style. Always rendered
-// as a List row (both list and grid mode share one List container), so
-// row height, insets, separator and chevron come from the system and
-// cannot drift between view modes.
-function FilterEntryRow({
-  ctx,
-  namespace,
-  kind,
+// Entry row on the games-tab root list (すべてのゲーム /
+// プラットフォーム / ジャンル / メーカー), KaraokeRecorder
+// artist-row style. Path-based navigation means no system chevron,
+// so it is drawn by hand like KaraokeRecorder's entry rows.
+function GamesEntryRow({
+  icon,
+  color,
+  title,
+  count,
+  onTap,
 }: {
-  ctx: Ctx
-  namespace?: any
-  kind: FilterKind
+  icon: string
+  color: string
+  title: string
+  count: string
+  onTap: () => void
 }) {
-  const values = filterValues(ctx.dataObs.value, kind)
   return (
-    <NavigationLink
-      destination={
-        <FilterValuesPage ctx={ctx} namespace={namespace} kind={kind} />
-      }
+    <HStack
+      spacing={12}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      contentShape={{ type: "rect", cornerRadius: 0 }}
+      onTapGesture={onTap}
     >
-      <HStack spacing={12}>
-        <Image
-          systemName={FILTER_META[kind].icon}
-          font={20}
-          foregroundStyle={FILTER_META[kind].color}
-          frame={{ width: 28 }}
-        />
-        <Text foregroundStyle="label">{FILTER_META[kind].title}</Text>
-        <Spacer />
-        <Text foregroundStyle="secondaryLabel">{String(values.length)}</Text>
-      </HStack>
-    </NavigationLink>
+      <Image
+        systemName={icon}
+        font={20}
+        foregroundStyle={color}
+        frame={{ width: 28 }}
+      />
+      <Text foregroundStyle="label">{title}</Text>
+      <Spacer />
+      <Text foregroundStyle="secondaryLabel">{count}</Text>
+      <Image
+        systemName="chevron.right"
+        font={13}
+        fontWeight="semibold"
+        foregroundStyle="secondaryLabel"
+      />
+    </HStack>
   )
 }
 
-// Hand-drawn twin of FilterEntryRow for grid mode. Grid mode cannot
-// live inside a List: NavigationLinks nested in a List row make the
-// system attach a disclosure chevron to the row and reserve accessory
-// space, which shifted the grid left and shrank its margins (v0.5.6),
-// and Scripting has no navigationLinkIndicatorVisibility API. So grid
-// mode uses ScrollView (the proven v0.5.5 layout) and this row copies
-// the List row metrics measured on device: height 54, leading 16,
-// icon frame 28, spacing 12, count-to-chevron spacing 8, chevron 13pt,
-// separator starting at 56 (= 16 + 28 + 12) with 0.5 height.
-function FilterEntryRowHand({
+function gameMatchesQuery(game: Game, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  return (
+    game.title.toLowerCase().includes(q) ||
+    game.platform.toLowerCase().includes(q) ||
+    (game.genres || []).some(
+      (name) =>
+        name.toLowerCase().includes(q) ||
+        genreLabel(name).includes(query.trim())
+    ) ||
+    (game.companies || []).some((name) => name.toLowerCase().includes(q))
+  )
+}
+
+const gamesSearchable = (query: string, setQuery: (q: string) => void) => ({
+  value: query,
+  onChanged: setQuery,
+  placement: "navigationBarDrawerAlwaysDisplay",
+  prompt: "タイトル・機種・ジャンル・メーカーで検索",
+})
+
+function FilterValuesPage({
   ctx,
-  namespace,
   kind,
+  push,
 }: {
   ctx: Ctx
-  namespace?: any
   kind: FilterKind
+  push: (page: string) => void
 }) {
-  const values = filterValues(ctx.dataObs.value, kind)
+  const data = useData(ctx)
+  const values = filterValues(data, kind)
   return (
-    <VStack spacing={0} frame={{ maxWidth: "infinity" }}>
-      <NavigationLink
-        destination={
-          <FilterValuesPage ctx={ctx} namespace={namespace} kind={kind} />
-        }
-      >
-        <HStack spacing={12} frame={{ height: 54, maxWidth: "infinity" }}>
-          <Image
-            systemName={FILTER_META[kind].icon}
-            font={20}
-            foregroundStyle={FILTER_META[kind].color}
-            frame={{ width: 28 }}
-          />
-          <Text foregroundStyle="label">{FILTER_META[kind].title}</Text>
-          <Spacer />
-          <HStack spacing={8}>
-            <Text foregroundStyle="secondaryLabel">
-              {String(values.length)}
-            </Text>
+    <List
+      listStyle="plain"
+      navigationTitle={FILTER_META[kind].title}
+      safeAreaInset={miniPlayerInset(!!data.active)}
+    >
+      {values.length ? (
+        values.map((entry) => (
+          <HStack
+            key={entry.value ?? "__none__"}
+            spacing={12}
+            frame={{ maxWidth: "infinity", alignment: "leading" }}
+            contentShape={{ type: "rect", cornerRadius: 0 }}
+            onTapGesture={() =>
+              push(
+                `filtered:${kind}:${encodeURIComponent(entry.value ?? "__none__")}`
+              )
+            }
+          >
+            <Text>{entry.label}</Text>
+            <Spacer />
+            <Text foregroundStyle="secondaryLabel">{`${entry.count}本`}</Text>
             <Image
               systemName="chevron.right"
               font={13}
@@ -1689,55 +1743,6 @@ function FilterEntryRowHand({
               foregroundStyle="secondaryLabel"
             />
           </HStack>
-        </HStack>
-      </NavigationLink>
-      <Rectangle
-        fill="separator"
-        frame={{ height: 0.5, maxWidth: "infinity" }}
-        padding={{ leading: 56 }}
-      />
-    </VStack>
-  )
-}
-
-function FilterValuesPage({
-  ctx,
-  namespace,
-  kind,
-}: {
-  ctx: Ctx
-  namespace?: any
-  kind: FilterKind
-}) {
-  const values = filterValues(ctx.dataObs.value, kind)
-  return (
-    <List
-      listStyle="plain"
-      navigationTitle={FILTER_META[kind].title}
-      safeAreaInset={miniPlayerInset(!!ctx.data.active)}
-    >
-      {values.length ? (
-        values.map((entry) => (
-          <NavigationLink
-            key={entry.value ?? "__none__"}
-            destination={
-              <FilteredGamesPage
-                ctx={ctx}
-                namespace={namespace}
-                kind={kind}
-                value={entry.value}
-                label={entry.label}
-              />
-            }
-          >
-            <HStack spacing={12}>
-              <Text>{entry.label}</Text>
-              <Spacer />
-              <Text foregroundStyle="secondaryLabel">
-                {`${entry.count}本`}
-              </Text>
-            </HStack>
-          </NavigationLink>
         ))
       ) : (
         <Section>
@@ -1758,17 +1763,22 @@ function FilteredGamesPage({
   kind,
   value,
   label,
+  push,
 }: {
   ctx: Ctx
   namespace?: any
   kind: FilterKind
   value: string | null
   label: string
+  push: (page: string) => void
 }) {
-  const data = ctx.dataObs.value
+  const data = useData(ctx)
+  const [query, setQuery] = useState("")
   const games = sortGames(
     data,
-    data.games.filter((g) => gameMatchesFilter(g, kind, value)),
+    data.games.filter(
+      (g) => gameMatchesFilter(g, kind, value) && gameMatchesQuery(g, query)
+    ),
     gameSortOf(data)
   )
   const grid = gameViewModeOf(data) === "grid"
@@ -1777,6 +1787,7 @@ function FilteredGamesPage({
       <ScrollView
         navigationTitle={label}
         safeAreaInset={miniPlayerInset(!!data.active)}
+        searchable={gamesSearchable(query, setQuery)}
         toolbar={gamesToolbar(ctx)}
       >
         <VStack
@@ -1784,7 +1795,7 @@ function FilteredGamesPage({
           padding={{ top: 16, bottom: 16, leading: 16, trailing: 16 }}
           frame={{ maxWidth: "infinity" }}
         >
-          <GameGrid ctx={ctx} games={games} namespace={namespace} />
+          <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} />
         </VStack>
       </ScrollView>
     )
@@ -1794,166 +1805,229 @@ function FilteredGamesPage({
       listStyle="plain"
       navigationTitle={label}
       safeAreaInset={miniPlayerInset(!!data.active)}
+      searchable={gamesSearchable(query, setQuery)}
       toolbar={gamesToolbar(ctx)}
     >
       {games.length ? (
         games.map((game) => (
-          <GameRow key={game.id} ctx={ctx} game={game} namespace={namespace} />
+          <GameRow
+            key={game.id}
+            ctx={ctx}
+            game={game}
+            namespace={namespace}
+            push={push}
+          />
         ))
       ) : (
         <Section>
-          <Text foregroundStyle="secondaryLabel">ゲームがありません</Text>
+          <Text foregroundStyle="secondaryLabel">
+            {query.trim() ? "結果がありません" : "ゲームがありません"}
+          </Text>
         </Section>
       )}
     </List>
   )
 }
 
-function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
-  const data = ctx.dataObs.value
+// All-games list page (the games tab's initial view). Search, sort,
+// list/grid toggle, long-press menu, zoom transition and the add
+// button all live here; the root entry list stays minimal.
+function AllGamesPage({
+  ctx,
+  namespace,
+  push,
+}: {
+  ctx: Ctx
+  namespace?: any
+  push: (page: string) => void
+}) {
+  const data = useData(ctx)
   const [showAdd, setShowAdd] = useState(false)
   const [query, setQuery] = useState("")
-  const q = query.trim().toLowerCase()
+  const searching = !!query.trim()
   const games = sortGames(
     data,
-    data.games.filter(
-      (g) =>
-        !q ||
-        g.title.toLowerCase().includes(q) ||
-        g.platform.toLowerCase().includes(q) ||
-        (g.genres || []).some(
-          (name) =>
-            name.toLowerCase().includes(q) ||
-            genreLabel(name).includes(query.trim())
-        ) ||
-        (g.companies || []).some((name) =>
-          name.toLowerCase().includes(q)
-        )
-    ),
+    data.games.filter((g) => gameMatchesQuery(g, query)),
     gameSortOf(data)
   )
-  const searching = !!q
   const emptyMessage = searching
     ? "結果がありません"
     : "まだゲームが登録されていません。右上の＋から追加しよう。"
-  const searchable = {
-    value: query,
-    onChanged: setQuery,
-    placement: "navigationBarDrawerAlwaysDisplay",
-    prompt: "タイトル・機種・ジャンル・メーカーで検索",
-  }
   const sheet = {
     isPresented: showAdd,
     onChanged: setShowAdd,
     content: <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />,
   }
-
-  // List mode is a List; grid mode is a ScrollView. Putting the grid
-  // inside a List row (v0.5.6) made the system attach disclosure
-  // chevrons to the grid rows and reserve accessory space, shifting
-  // the grid and shrinking its margins. Grid mode therefore keeps the
-  // proven ScrollView layout (16pt sides) and draws the filter rows
-  // by hand with List-row metrics (FilterEntryRowHand) so they do not
-  // move between modes.
+  // Grid mode is a ScrollView, not a List: NavigationLinks nested in
+  // a List row made the system attach disclosure chevrons and shift
+  // the grid (v0.5.6). The ScrollView layout is the proven one.
   const grid = gameViewModeOf(data) === "grid"
   if (grid) {
     return (
-      <NavigationStack>
-        <ScrollView
-          navigationTitle="ゲーム"
-          safeAreaInset={miniPlayerInset(!!data.active)}
-          searchable={searchable}
-          toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
-          sheet={sheet}
+      <ScrollView
+        navigationTitle="すべてのゲーム"
+        safeAreaInset={miniPlayerInset(!!data.active)}
+        searchable={gamesSearchable(query, setQuery)}
+        toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+        sheet={sheet}
+      >
+        <VStack
+          spacing={0}
+          padding={{ top: 16, bottom: 16, leading: 16, trailing: 16 }}
+          frame={{ maxWidth: "infinity" }}
         >
-          <VStack
-            spacing={0}
-            padding={{ bottom: 16, leading: 16, trailing: 16 }}
-            frame={{ maxWidth: "infinity" }}
-          >
-            {!searching ? (
-              <VStack spacing={0} frame={{ maxWidth: "infinity" }}>
-                <FilterEntryRowHand ctx={ctx} namespace={namespace} kind="platform" />
-                <FilterEntryRowHand ctx={ctx} namespace={namespace} kind="genre" />
-                <FilterEntryRowHand ctx={ctx} namespace={namespace} kind="company" />
-              </VStack>
-            ) : null}
-            {games.length ? (
-              <VStack spacing={8} frame={{ maxWidth: "infinity" }}>
-                {searching ? (
-                  <HStack padding={{ top: 12 }}>
-                    <Text font={13} foregroundStyle="secondaryLabel">
-                      検索結果
-                    </Text>
-                    <Spacer />
-                    <Text font={13} foregroundStyle="secondaryLabel">
-                      {`${games.length}本`}
-                    </Text>
-                  </HStack>
-                ) : null}
-                <VStack
-                  spacing={0}
-                  padding={{ top: searching ? 0 : 12 }}
-                  frame={{ maxWidth: "infinity" }}
-                >
-                  <GameGrid ctx={ctx} games={games} namespace={namespace} />
-                </VStack>
-              </VStack>
-            ) : (
-              <Text
-                foregroundStyle="secondaryLabel"
-                padding={{ top: 16 }}
-                frame={{ maxWidth: "infinity", alignment: "leading" }}
-              >
-                {emptyMessage}
-              </Text>
-            )}
-          </VStack>
-        </ScrollView>
-      </NavigationStack>
+          {games.length ? (
+            <VStack spacing={8} frame={{ maxWidth: "infinity" }}>
+              {searching ? (
+                <HStack>
+                  <Text font={13} foregroundStyle="secondaryLabel">
+                    検索結果
+                  </Text>
+                  <Spacer />
+                  <Text font={13} foregroundStyle="secondaryLabel">
+                    {`${games.length}本`}
+                  </Text>
+                </HStack>
+              ) : null}
+              <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} />
+            </VStack>
+          ) : (
+            <Text
+              foregroundStyle="secondaryLabel"
+              frame={{ maxWidth: "infinity", alignment: "leading" }}
+            >
+              {emptyMessage}
+            </Text>
+          )}
+        </VStack>
+      </ScrollView>
     )
   }
   return (
-    <NavigationStack>
+    <List
+      listStyle="plain"
+      navigationTitle="すべてのゲーム"
+      safeAreaInset={miniPlayerInset(!!data.active)}
+      searchable={gamesSearchable(query, setQuery)}
+      toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+      sheet={sheet}
+    >
+      {games.length ? (
+        <Section
+          header={
+            <HStack>
+              <Text>{searching ? "検索結果" : "ゲーム"}</Text>
+              <Spacer />
+              <Text>{`${games.length}本`}</Text>
+            </HStack>
+          }
+        >
+          {games.map((game) => (
+            <GameRow
+              key={game.id}
+              ctx={ctx}
+              game={game}
+              namespace={namespace}
+              push={push}
+            />
+          ))}
+        </Section>
+      ) : (
+        <Section>
+          <Text foregroundStyle="secondaryLabel">{emptyMessage}</Text>
+        </Section>
+      )}
+    </List>
+  )
+}
+
+// Games-tab root: entry list + path-based destination routing.
+// Pages: "all", "values:<kind>", "filtered:<kind>:<value>",
+// "game:<id>". The add-game button lives on the all-games page
+// (the initial view), so the root needs no toolbar.
+function GamesRoot({
+  ctx,
+  namespace,
+  path,
+}: {
+  ctx: Ctx
+  namespace?: any
+  path: { value: string[]; setValue: (next: string[]) => void }
+}) {
+  const data = useData(ctx)
+  const push = (page: string) => path.setValue([...path.value, page])
+  return (
+    <NavigationStack path={path}>
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
         safeAreaInset={miniPlayerInset(!!data.active)}
-        searchable={searchable}
-        toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
-        sheet={sheet}
+        navigationDestination={
+          <NavigationDestination>
+            {(page: string) => {
+              if (page === "all") {
+                return <AllGamesPage ctx={ctx} namespace={namespace} push={push} />
+              }
+              if (page.startsWith("values:")) {
+                return (
+                  <FilterValuesPage
+                    ctx={ctx}
+                    kind={page.slice("values:".length) as FilterKind}
+                    push={push}
+                  />
+                )
+              }
+              if (page.startsWith("filtered:")) {
+                const rest = page.slice("filtered:".length)
+                const sep = rest.indexOf(":")
+                const kind = rest.slice(0, sep) as FilterKind
+                const raw = decodeURIComponent(rest.slice(sep + 1))
+                const value = raw === "__none__" ? null : raw
+                const label =
+                  value === null
+                    ? FILTER_META[kind].noneLabel
+                    : kind === "genre"
+                      ? genreLabel(value)
+                      : value
+                return (
+                  <FilteredGamesPage
+                    ctx={ctx}
+                    namespace={namespace}
+                    kind={kind}
+                    value={value}
+                    label={label}
+                    push={push}
+                  />
+                )
+              }
+              return (
+                <GameDetail
+                  ctx={ctx}
+                  gameId={page.slice("game:".length)}
+                  namespace={namespace}
+                />
+              )
+            }}
+          </NavigationDestination>
+        }
       >
-        {!searching ? (
-          <Section>
-            <FilterEntryRow ctx={ctx} namespace={namespace} kind="platform" />
-            <FilterEntryRow ctx={ctx} namespace={namespace} kind="genre" />
-            <FilterEntryRow ctx={ctx} namespace={namespace} kind="company" />
-          </Section>
-        ) : null}
-        {games.length ? (
-          <Section
-            header={
-              <HStack>
-                <Text>{searching ? "検索結果" : "ゲーム"}</Text>
-                <Spacer />
-                <Text>{`${games.length}本`}</Text>
-              </HStack>
-            }
-          >
-            {games.map((game) => (
-              <GameRow
-                key={game.id}
-                ctx={ctx}
-                game={game}
-                namespace={namespace}
-              />
-            ))}
-          </Section>
-        ) : (
-          <Section>
-            <Text foregroundStyle="secondaryLabel">{emptyMessage}</Text>
-          </Section>
-        )}
+        <GamesEntryRow
+          icon="books.vertical.fill"
+          color="systemIndigo"
+          title="すべてのゲーム"
+          count={`${data.games.length}本`}
+          onTap={() => push("all")}
+        />
+        {(["platform", "genre", "company"] as FilterKind[]).map((kind) => (
+          <GamesEntryRow
+            key={kind}
+            icon={FILTER_META[kind].icon}
+            color={FILTER_META[kind].color}
+            title={FILTER_META[kind].title}
+            count={String(filterValues(data, kind).length)}
+            onTap={() => push(`values:${kind}`)}
+          />
+        ))}
       </List>
     </NavigationStack>
   )
@@ -1968,7 +2042,7 @@ function GameDetail({
   gameId: string
   namespace?: any
 }) {
-  const data = ctx.dataObs.value
+  const data = useData(ctx)
   const game = data.games.find((g) => g.id === gameId)
   const [editingSession, setEditingSession] = useState<Session | null>(null)
   const [showManual, setShowManual] = useState(false)
@@ -3253,7 +3327,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.7</Text>
+            <Text>0.6.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
