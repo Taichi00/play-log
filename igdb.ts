@@ -7,7 +7,9 @@
 //
 // Search: POST https://api.igdb.com/v4/games with an Apicalypse query.
 // Japanese title / cover: a follow-up query to /v4/game_localizations
-// (region 5 = Japan). If that query fails or has no match, we fall back
+// (region 3 = Japan; note this differs from release_date_regions where
+// Japan is 5), plus /v4/alternative_names with comment "Japanese title"
+// as a fallback. If those queries fail or have no match, we fall back
 // to the default name/cover, so search keeps working either way.
 
 import { Path } from "scripting"
@@ -118,14 +120,12 @@ function escapeApicalypse(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 }
 
-export async function searchGames(term: string): Promise<IgdbCandidate[]> {
-  const query =
-    "fields name, cover.image_id, platforms.name, platforms.abbreviation, " +
-    "first_release_date; " +
-    `search "${escapeApicalypse(term.trim())}"; limit 20;`
-  const rows = await igdbQuery("games", query)
+const GAME_FIELDS =
+  "fields name, cover.image_id, platforms.name, platforms.abbreviation, " +
+  "first_release_date; "
 
-  const candidates: IgdbCandidate[] = rows.map((r: any) => ({
+function rowToCandidate(r: any): IgdbCandidate {
+  return {
     igdbId: r.id,
     title: r.name || "(無題)",
     coverUrl: coverUrlFromImageId(r.cover && r.cover.image_id),
@@ -135,17 +135,71 @@ export async function searchGames(term: string): Promise<IgdbCandidate[]> {
     releaseYear: r.first_release_date
       ? new Date(r.first_release_date * 1000).getFullYear()
       : undefined,
-  }))
+  }
+}
+
+function hasJapaneseScript(value: string): boolean {
+  return /[぀-ヿ一-鿿]/.test(value)
+}
+
+export async function searchGames(term: string): Promise<IgdbCandidate[]> {
+  const trimmed = term.trim()
+  const rows = await igdbQuery(
+    "games",
+    GAME_FIELDS + `search "${escapeApicalypse(trimmed)}"; limit 20;`
+  )
+  const candidates: IgdbCandidate[] = rows.map(rowToCandidate)
+  const seen = new Set(candidates.map((c) => c.igdbId))
+
+  // Searching in Japanese often misses the English primary title, so
+  // also look the term up in Japan localizations / Japanese alternative
+  // names and merge those games in.
+  if (hasJapaneseScript(trimmed)) {
+    try {
+      const like = `*"${escapeApicalypse(trimmed)}"*`
+      const [locs, alts] = await Promise.all([
+        igdbQuery(
+          "game_localizations",
+          `fields game; where region = 3 & name ~ ${like}; limit 20;`
+        ).catch(() => [] as any[]),
+        igdbQuery(
+          "alternative_names",
+          `fields game; where comment = "Japanese title" & name ~ ${like}; limit 20;`
+        ).catch(() => [] as any[]),
+      ])
+      const extraIds = Array.from(
+        new Set(
+          [...locs, ...alts]
+            .map((r: any) => r && r.game)
+            .filter((id: any) => typeof id === "number" && !seen.has(id))
+        )
+      )
+      if (extraIds.length) {
+        const extraRows = await igdbQuery(
+          "games",
+          GAME_FIELDS + `where id = (${extraIds.join(",")}); limit 20;`
+        )
+        for (const r of extraRows) {
+          if (!seen.has(r.id)) {
+            candidates.push(rowToCandidate(r))
+            seen.add(r.id)
+          }
+        }
+      }
+    } catch (e) {
+      // keep the primary search results
+    }
+  }
 
   // Prefer Japanese title/cover when IGDB has a Japan localization.
   // Best-effort: any failure keeps the default name/cover.
   if (candidates.length) {
+    const ids = candidates.map((c) => c.igdbId).join(",")
     try {
-      const ids = candidates.map((c) => c.igdbId).join(",")
       const locs = await igdbQuery(
         "game_localizations",
         "fields name, region, game, cover.image_id; " +
-          `where game = (${ids}) & region = 5; limit 50;`
+          `where game = (${ids}) & region = 3; limit 50;`
       )
       const byGame = new Map<number, any>()
       for (const loc of locs) {
@@ -162,7 +216,38 @@ export async function searchGames(term: string): Promise<IgdbCandidate[]> {
         if (jpCover) c.coverUrl = jpCover
       }
     } catch (e) {
-      // fall back to default title/cover
+      // fall back to alternative names below
+    }
+
+    // Fallback: alternative_names tagged "Japanese title". Prefer a
+    // name written in Japanese script over a romanization.
+    try {
+      const alts = await igdbQuery(
+        "alternative_names",
+        "fields name, comment, game; " +
+          `where game = (${ids}) & comment = "Japanese title"; limit 100;`
+      )
+      const bestByGame = new Map<number, string>()
+      for (const alt of alts) {
+        if (!alt || typeof alt.game !== "number" || !alt.name) continue
+        const current = bestByGame.get(alt.game)
+        if (
+          !current ||
+          (hasJapaneseScript(alt.name) && !hasJapaneseScript(current))
+        ) {
+          bestByGame.set(alt.game, alt.name)
+        }
+      }
+      for (const c of candidates) {
+        if (hasJapaneseScript(c.title)) continue
+        const jpName = bestByGame.get(c.igdbId)
+        if (jpName && jpName !== c.title) {
+          c.originalTitle = c.originalTitle || c.title
+          c.title = jpName
+        }
+      }
+    } catch (e) {
+      // keep whatever title we already have
     }
   }
   return candidates
