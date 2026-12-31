@@ -182,7 +182,9 @@ export async function prepareLiveActivityCover(
   async function verify(dest: string): Promise<string> {
     const stat = await FileManager.stat(dest)
     if (!stat) return "stat=null"
-    if (stat.type !== "file") return `stat.type=${stat.type}`
+    // Docs say "file", but the runtime actually returns "NSFileTypeRegular".
+    if (stat.type !== "file" && stat.type !== "NSFileTypeRegular")
+      return `stat.type=${stat.type}`
     if (!(stat.size > 0)) return `stat.size=${stat.size}`
     if (!UIImage.fromFile(dest)) return "再デコード失敗"
     return `${stat.size} bytes`
