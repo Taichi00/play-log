@@ -72,6 +72,7 @@ import {
   downloadCover,
   getCredentials,
   hasCredentials,
+  hiResCoverUrl,
   saveCredentials,
   searchGames,
 } from "./igdb"
@@ -207,6 +208,7 @@ function App() {
       setData(loadedData)
       setLoaded(true)
       if (loadedData.active) void syncLiveActivity(loadedData, true)
+      void migrateCoversToHiRes()
     })()
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
@@ -216,6 +218,33 @@ function App() {
     dataRef.current = next
     setData(next)
     void saveData(next)
+  }
+
+  // One-time migration (v0.1.4): games registered with the low-res
+  // t_cover_big URL get the t_cover_big_2x URL and a fresh local cover.
+  // Only games whose download succeeds are updated, so failures keep the
+  // old URL and are retried on the next launch; upgraded games no longer
+  // match, so this naturally runs once per game.
+  async function migrateCoversToHiRes() {
+    const targets = dataRef.current.games.filter((g) => hiResCoverUrl(g.coverUrl))
+    if (!targets.length) return
+    const upgraded = new Map<string, { coverUrl: string; coverFile: string }>()
+    for (const game of targets) {
+      const url = hiResCoverUrl(game.coverUrl)!
+      const file = await downloadCover(url, game.id)
+      if (file) upgraded.set(game.id, { coverUrl: url, coverFile: file })
+    }
+    if (!upgraded.size) return
+    // Local cover files were overwritten in place; drop cached artwork
+    // colors so they are re-extracted from the hi-res image.
+    coverColorCache.clear()
+    const current = dataRef.current
+    update({
+      ...current,
+      games: current.games.map((g) =>
+        upgraded.has(g.id) ? { ...g, ...upgraded.get(g.id) } : g
+      ),
+    })
   }
 
   function playState(d: PlayLogData): PlayState | null {
@@ -1889,6 +1918,18 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
       })
       if (!ok) return
       for (const g of restored.games) {
+        // Backups from before v0.1.4 hold low-res cover URLs; upgrade
+        // them here so the restored data is hi-res right away. On
+        // download failure keep the old URL (retried at next launch).
+        const hiRes = hiResCoverUrl(g.coverUrl)
+        if (hiRes) {
+          const file = await downloadCover(hiRes, g.id)
+          if (file) {
+            g.coverUrl = hiRes
+            g.coverFile = file
+            continue
+          }
+        }
         const path = coverPath(g)
         let exists = false
         if (path) {

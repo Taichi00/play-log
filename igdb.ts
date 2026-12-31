@@ -111,8 +111,17 @@ export type IgdbCandidate = {
 }
 
 function coverUrlFromImageId(imageId?: string): string | undefined {
+  // t_cover_big_2x is the Retina variant (528x704) of t_cover_big (264x374).
   return imageId
-    ? `https://images.igdb.com/igdb/image/upload/t_cover_big/${imageId}.jpg`
+    ? `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${imageId}.jpg`
+    : undefined
+}
+
+// Games registered before v0.1.4 stored the low-res t_cover_big URL.
+// Returns the hi-res URL when an upgrade is possible, else undefined.
+export function hiResCoverUrl(url?: string): string | undefined {
+  return url && url.includes("/t_cover_big/")
+    ? url.replace("/t_cover_big/", "/t_cover_big_2x/")
     : undefined
 }
 
