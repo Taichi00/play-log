@@ -22,6 +22,7 @@ import {
   NavigationStack,
   Picker,
   ProgressView,
+  Rectangle,
   RoundedRectangle,
   Script,
   Section,
@@ -32,6 +33,7 @@ import {
   Text,
   TextField,
   VStack,
+  ZStack,
   DatePicker,
   useEffect,
   useObservable,
@@ -80,8 +82,100 @@ declare const ShareSheet: any
 declare const Pasteboard: any
 declare const Dialog: any
 declare const Data: any
+declare const UIImage: any
 
 const ACCENT = "#6C5CE7"
+
+// ---------- cover artwork theme (game detail) ----------
+
+type CoverTheme = { bg: string; fg: string; fg2: string; dark: boolean }
+
+const coverColorCache = new Map<string, CoverTheme>()
+
+// カバー画像のパレットから背景色を1色選ぶ（鮮やかさと占有率で採点し、
+// 少し濃くする）。文字色はコントラスト比で黒/白を自動選択。
+function pickArtworkTheme(palette: any[]): CoverTheme | null {
+  let best: any = null
+  let bestScore = -1
+  for (const entry of palette || []) {
+    const c = entry?.color
+    if (!c || (c.alpha ?? 1) < 0.9) continue
+    const sat =
+      Math.max(c.red, c.green, c.blue) - Math.min(c.red, c.green, c.blue)
+    const lum = 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue
+    let score = (entry.fraction || 0) * (0.3 + sat * 1.4)
+    if (lum > 0.93) score *= 0.25
+    if (lum < 0.04) score *= 0.4
+    if (score > bestScore) {
+      bestScore = score
+      best = c
+    }
+  }
+  if (!best) return null
+  const r = best.red * 0.85
+  const g = best.green * 0.85
+  const b = best.blue * 0.85
+  const toHex = (v: number) =>
+    Math.round(Math.max(0, Math.min(1, v)) * 255)
+      .toString(16)
+      .padStart(2, "0")
+  const bg = `#${toHex(r)}${toHex(g)}${toHex(b)}`
+  const lin = (v: number) =>
+    v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+  const relLum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  const contrastWhite = 1.05 / (relLum + 0.05)
+  const contrastBlack = (relLum + 0.05) / 0.05
+  const white = contrastWhite >= contrastBlack
+  return {
+    bg,
+    fg: white ? "#ffffff" : "#000000",
+    fg2: white ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0.6)",
+    dark: white,
+  }
+}
+
+function ThemeBackground({ bg }: { bg: string }) {
+  return (
+    <Rectangle
+      fill={bg}
+      frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      ignoresSafeArea
+    />
+  )
+}
+
+// 当たり判定がボタン自体の範囲だけになるピル型ボタン
+function PillButton({
+  title,
+  systemImage,
+  action,
+  bg,
+  fg,
+}: {
+  title: string
+  systemImage?: string
+  action: () => void
+  bg: string
+  fg: string
+}) {
+  return (
+    <Button buttonStyle="plain" action={action}>
+      <HStack
+        spacing={6}
+        padding={{ horizontal: 20, vertical: 11 }}
+        background={bg}
+        clipShape={{ type: "rect", cornerRadius: 999 }}
+      >
+        {systemImage ? (
+          <Image systemName={systemImage} font={15} foregroundStyle={fg} />
+        ) : null}
+        <Text font={16} fontWeight="semibold" foregroundStyle={fg}>
+          {title}
+        </Text>
+      </HStack>
+    </Button>
+  )
+}
 
 type Ctx = {
   data: PlayLogData
@@ -327,19 +421,26 @@ function CoverImage({
   game,
   width,
   height,
+  cornerRadius = 8,
+  shadow = false,
 }: {
   game: Game
   width: number
   height: number
+  cornerRadius?: number
+  shadow?: boolean
 }) {
   const path = coverPath(game)
   const placeholder = (
     <RoundedRectangle
       fill="systemGray5"
       frame={{ width, height }}
-      cornerRadius={8}
+      cornerRadius={cornerRadius}
     />
   )
+  const shadowProp = shadow
+    ? { color: "rgba(0,0,0,0.3)", radius: 16, y: 8 }
+    : undefined
   if (path) {
     return (
       <Image
@@ -347,7 +448,8 @@ function CoverImage({
         resizable
         scaleToFill
         frame={{ width, height }}
-        clipShape={{ type: "rect", cornerRadius: 8 }}
+        clipShape={{ type: "rect", cornerRadius }}
+        shadow={shadowProp}
       />
     )
   }
@@ -358,7 +460,8 @@ function CoverImage({
         resizable
         scaleToFill
         frame={{ width, height }}
-        clipShape={{ type: "rect", cornerRadius: 8 }}
+        clipShape={{ type: "rect", cornerRadius }}
+        shadow={shadowProp}
         placeholder={placeholder}
       />
     )
@@ -387,18 +490,28 @@ function PostRow({
   showGame,
   onEdit,
   onDelete,
+  fg,
+  fg2,
+  plainRow = false,
 }: {
   post: Post
   game?: Game
   showGame: boolean
   onEdit: () => void
   onDelete: () => void
+  fg?: string
+  fg2?: string
+  plainRow?: boolean
 }) {
   return (
     <HStack
       alignment="top"
       spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
+      listRowSeparator={plainRow ? "hidden" : undefined}
+      listRowBackground={
+        plainRow ? <Rectangle fill="clear" /> : undefined
+      }
       contextMenu={{
         menuItems: (
           <Group>
@@ -419,14 +532,14 @@ function PostRow({
       <VStack alignment="leading" spacing={4}>
         {showGame && game ? (
           <HStack spacing={6}>
-            <Text fontWeight="semibold" lineLimit={1}>
+            <Text fontWeight="semibold" lineLimit={1} foregroundStyle={fg}>
               {game.title}
             </Text>
             <PlatformBadge platform={game.platform} />
           </HStack>
         ) : null}
-        <Text>{post.text}</Text>
-        <Text font={12} foregroundStyle="secondaryLabel">
+        <Text foregroundStyle={fg}>{post.text}</Text>
+        <Text font={12} foregroundStyle={fg2 ?? "secondaryLabel"}>
           {fmtDateTime(post.createdAt)}
           {post.elapsedSec != null
             ? ` ・ 開始から${fmtClock(post.elapsedSec)}`
@@ -863,6 +976,38 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
   const [editingSession, setEditingSession] = useState<Session | null>(null)
   const [showManual, setShowManual] = useState(false)
   const [editingPost, setEditingPost] = useState<Post | null>(null)
+  const coverFile = game ? coverPath(game) : undefined
+  const coverKey = coverFile || game?.coverUrl
+  const [theme, setTheme] = useState<CoverTheme | null>(() =>
+    coverKey ? coverColorCache.get(coverKey) ?? null : null
+  )
+  useEffect(() => {
+    if (!coverKey) return
+    const cached = coverColorCache.get(coverKey)
+    if (cached) {
+      setTheme(cached)
+      return
+    }
+    let alive = true
+    void (async () => {
+      try {
+        const image = coverFile
+          ? await UIImage.fromFile(coverFile)
+          : await UIImage.fromURL(coverKey)
+        const palette = image?.dominantColors?.(8) ?? []
+        const picked = pickArtworkTheme(palette)
+        if (picked) {
+          coverColorCache.set(coverKey, picked)
+          if (alive) setTheme(picked)
+        }
+      } catch (e) {
+        // テーマが取れなければ従来表示のまま
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [coverKey])
   if (!game) {
     return (
       <List navigationTitle="ゲーム">
@@ -878,12 +1023,38 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
     .sort((a, b) => b.createdAt - a.createdAt)
   const isActive = data.active && data.active.gameId === gameId
   const last = gameLastPlayedAt(data, gameId)
+  const fg = theme?.fg
+  const fg2 = theme?.fg2 ?? "secondaryLabel"
+  const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
+  const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
+  const secondaryBg = theme
+    ? theme.dark
+      ? "rgba(255,255,255,0.18)"
+      : "rgba(0,0,0,0.08)"
+    : "systemGray5"
+  const secondaryFg = theme ? theme.fg : ACCENT
 
   return (
-    <List
+    <ZStack>
+      <Rectangle
+        fill="systemBackground"
+        frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+        ignoresSafeArea
+      />
+      {theme ? <ThemeBackground bg={theme.bg} /> : null}
+      <List
       listStyle="plain"
       navigationTitle={game.title}
       navigationBarTitleDisplayMode="inline"
+      scrollContentBackground="hidden"
+      toolbarColorScheme={
+        theme
+          ? {
+              colorScheme: theme.dark ? "dark" : "light",
+              bars: ["navigationBar", "tabBar"],
+            }
+          : undefined
+      }
       sheet={{
         isPresented: showManual || editingSession !== null || editingPost !== null,
         onChanged: (presented: boolean) => {
@@ -947,70 +1118,94 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
       }}
     >
       <Section>
-        <VStack spacing={10} frame={{ maxWidth: "infinity" }}>
-          <CoverImage game={game} width={140} height={186} />
-          <Text font={20} fontWeight="bold">
+        <VStack
+          spacing={12}
+          frame={{ maxWidth: "infinity" }}
+          padding={{ top: 8, bottom: 8 }}
+          listRowSeparator="hidden"
+          listRowBackground={<Rectangle fill="clear" />}
+        >
+          <CoverImage
+            game={game}
+            width={200}
+            height={266}
+            cornerRadius={12}
+            shadow
+          />
+          <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
           {game.originalTitle ? (
-            <Text font={13} foregroundStyle="secondaryLabel">
+            <Text font={13} foregroundStyle={fg2}>
               {game.originalTitle}
             </Text>
           ) : null}
           <PlatformBadge platform={game.platform} />
-          <HStack spacing={20}>
+          <HStack spacing={24}>
             <VStack spacing={2}>
-              <Text fontWeight="semibold">
+              <Text fontWeight="semibold" foregroundStyle={fg}>
                 {fmtDuration(gameTotalSec(data, gameId))}
               </Text>
-              <Text font={12} foregroundStyle="secondaryLabel">
+              <Text font={12} foregroundStyle={fg2}>
                 累計
               </Text>
             </VStack>
             <VStack spacing={2}>
-              <Text fontWeight="semibold">{sessions.length}回</Text>
-              <Text font={12} foregroundStyle="secondaryLabel">
+              <Text fontWeight="semibold" foregroundStyle={fg}>
+                {sessions.length}回
+              </Text>
+              <Text font={12} foregroundStyle={fg2}>
                 セッション
               </Text>
             </VStack>
             <VStack spacing={2}>
-              <Text fontWeight="semibold">{last ? fmtDate(last) : "-"}</Text>
-              <Text font={12} foregroundStyle="secondaryLabel">
+              <Text fontWeight="semibold" foregroundStyle={fg}>
+                {last ? fmtDate(last) : "-"}
+              </Text>
+              <Text font={12} foregroundStyle={fg2}>
                 最終プレイ
               </Text>
             </VStack>
           </HStack>
           {isActive ? (
-            <Button
+            <PillButton
               title="プレイ中画面を開く"
               systemImage="timer"
               action={ctx.openPlaying}
+              bg={primaryBg}
+              fg={primaryFg}
             />
           ) : data.active ? (
-            <Text font={13} foregroundStyle="secondaryLabel">
+            <Text font={13} foregroundStyle={fg2}>
               別のゲームを計測中です
             </Text>
           ) : (
-            <Button
+            <PillButton
               title="プレイ開始"
               systemImage="play.fill"
               action={() => ctx.startTimer(gameId)}
+              bg={primaryBg}
+              fg={primaryFg}
             />
           )}
-          <Button
+          <PillButton
             title="手入力で記録を追加"
             systemImage="square.and.pencil"
             action={() => setShowManual(true)}
+            bg={secondaryBg}
+            fg={secondaryFg}
           />
         </VStack>
       </Section>
 
-      <Section header={<Text>セッション履歴</Text>}>
+      <Section header={<Text foregroundStyle={fg2}>セッション履歴</Text>}>
         {sessions.length ? (
           sessions.map((session) => (
             <HStack
               key={session.id}
               spacing={10}
+              listRowSeparator="hidden"
+              listRowBackground={<Rectangle fill="clear" />}
               contextMenu={{
                 menuItems: (
                   <Group>
@@ -1048,26 +1243,34 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
                 systemName={
                   session.source === "timer" ? "timer" : "square.and.pencil"
                 }
-                foregroundStyle="secondaryLabel"
+                foregroundStyle={fg2}
               />
               <VStack alignment="leading" spacing={2}>
-                <Text>{fmtDateTime(session.startedAt)}</Text>
-                <Text font={12} foregroundStyle="secondaryLabel">
+                <Text foregroundStyle={fg}>
+                  {fmtDateTime(session.startedAt)}
+                </Text>
+                <Text font={12} foregroundStyle={fg2}>
                   {session.source === "timer" ? "タイマー" : "手入力"}
                 </Text>
               </VStack>
               <Spacer />
-              <Text fontWeight="semibold">
+              <Text fontWeight="semibold" foregroundStyle={fg}>
                 {fmtDuration(session.durationSec)}
               </Text>
             </HStack>
           ))
         ) : (
-          <Text foregroundStyle="secondaryLabel">まだ記録がありません。</Text>
+          <Text
+            foregroundStyle={fg2}
+            listRowSeparator="hidden"
+            listRowBackground={<Rectangle fill="clear" />}
+          >
+            まだ記録がありません。
+          </Text>
         )}
       </Section>
 
-      <Section header={<Text>投稿</Text>}>
+      <Section header={<Text foregroundStyle={fg2}>投稿</Text>}>
         {posts.length ? (
           posts.map((post) => (
             <PostRow
@@ -1075,6 +1278,9 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
               post={post}
               game={game}
               showGame={false}
+              fg={fg}
+              fg2={fg2}
+              plainRow
               onEdit={() => setEditingPost(post)}
               onDelete={() => {
                 void (async () => {
@@ -1089,17 +1295,34 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
             />
           ))
         ) : (
-          <Text foregroundStyle="secondaryLabel">
+          <Text
+            foregroundStyle={fg2}
+            listRowSeparator="hidden"
+            listRowBackground={<Rectangle fill="clear" />}
+          >
             プレイ中のひとことがここに集まります。
           </Text>
         )}
       </Section>
 
       <Section>
-        <Button
-          title="このゲームを削除"
-          role="destructive"
-          action={() => {
+        <HStack
+          frame={{ maxWidth: "infinity", alignment: "center" }}
+          listRowSeparator="hidden"
+          listRowBackground={<Rectangle fill="clear" />}
+        >
+          <PillButton
+            title="このゲームを削除"
+            systemImage="trash"
+            bg={
+              theme
+                ? theme.dark
+                  ? "rgba(255,69,58,0.22)"
+                  : "rgba(255,59,48,0.12)"
+                : "rgba(255,59,48,0.12)"
+            }
+            fg="#ff453a"
+            action={() => {
             void (async () => {
               if (ctx.data.active && ctx.data.active.gameId === gameId) {
                 await Dialog.alert({
@@ -1124,10 +1347,12 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
                 })
               }
             })()
-          }}
-        />
+            }}
+          />
+        </HStack>
       </Section>
-    </List>
+      </List>
+    </ZStack>
   )
 }
 
