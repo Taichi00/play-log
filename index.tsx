@@ -169,25 +169,40 @@ function PillButton({
   action,
   bg,
   fg,
+  compact = false,
 }: {
   title: string
   systemImage?: string
   action: () => void
   bg: string
   fg: string
+  compact?: boolean
 }) {
   return (
     <Button buttonStyle="plain" action={action}>
       <HStack
         spacing={6}
-        padding={{ horizontal: 20, vertical: 11 }}
+        padding={
+          compact
+            ? { horizontal: 16, vertical: 8 }
+            : { horizontal: 20, vertical: 11 }
+        }
         background={bg}
         clipShape={{ type: "rect", cornerRadius: 999 }}
+        contentShape={{ type: "rect", cornerRadius: 999 }}
       >
         {systemImage ? (
-          <Image systemName={systemImage} font={15} foregroundStyle={fg} />
+          <Image
+            systemName={systemImage}
+            font={compact ? 13 : 15}
+            foregroundStyle={fg}
+          />
         ) : null}
-        <Text font={16} fontWeight="semibold" foregroundStyle={fg}>
+        <Text
+          font={compact ? 14 : 16}
+          fontWeight="semibold"
+          foregroundStyle={fg}
+        >
           {title}
         </Text>
       </HStack>
@@ -433,60 +448,77 @@ function App() {
     ? data.games.find((g) => g.id === data.active!.gameId)
     : undefined
   return (
-    <ZStack alignment="bottom">
-    <Group
-      sheet={{
-        isPresented: showPlaying && !!data.active,
-        onChanged: (presented: boolean) => {
-          if (!presented) setShowPlaying(false)
-        },
-        content: data.active ? (
-          <PlayingSheet ctx={ctx} onClose={() => setShowPlaying(false)} />
-        ) : (
-          <Text> </Text>
-        ),
-      }}
-    >
-      <TabView selection={selection}>
-        <Tab title="フィード" systemImage="text.bubble" value="feed">
-          <FeedTab ctx={ctx} />
-        </Tab>
-        <Tab title="ゲーム" systemImage="gamecontroller" value="games">
-          <GamesTab ctx={ctx} />
-        </Tab>
-        <Tab title="統計" systemImage="chart.bar" value="stats">
-          <StatsTab ctx={ctx} />
-        </Tab>
-        <Tab title="設定" systemImage="gearshape" value="settings">
-          <SettingsTab ctx={ctx} />
-        </Tab>
-      </TabView>
-    </Group>
-    <VStack
-      padding={{ bottom: 60, horizontal: 12 }}
-      animation={{
-        animation: Animation.smooth({ duration: 0.35 }),
-        value: data.active
-          ? `${data.active.id}-${isPaused(data.active)}`
-          : "",
-      }}
-    >
-      {data.active && activeGame ? (
-        <Group
-          transition={Transition.move("bottom")
-            .combined(Transition.opacity())
-            .animation(Animation.smooth({ duration: 0.35 }))}
-        >
-          <MiniPlayer ctx={ctx} game={activeGame} />
-        </Group>
-      ) : null}
-    </VStack>
-    </ZStack>
+    <NamespaceReader>
+      {(namespace: any) => (
+        <ZStack alignment="bottom">
+          <Group
+            sheet={{
+              isPresented: showPlaying && !!data.active,
+              onChanged: (presented: boolean) => {
+                if (!presented) setShowPlaying(false)
+              },
+              content: data.active ? (
+                <PlayingSheet
+                  ctx={ctx}
+                  namespace={namespace}
+                  onClose={() => setShowPlaying(false)}
+                />
+              ) : (
+                <Text> </Text>
+              ),
+            }}
+          >
+            <TabView selection={selection}>
+              <Tab title="フィード" systemImage="text.bubble" value="feed">
+                <FeedTab ctx={ctx} />
+              </Tab>
+              <Tab title="ゲーム" systemImage="gamecontroller" value="games">
+                <GamesTab ctx={ctx} />
+              </Tab>
+              <Tab title="統計" systemImage="chart.bar" value="stats">
+                <StatsTab ctx={ctx} />
+              </Tab>
+              <Tab title="設定" systemImage="gearshape" value="settings">
+                <SettingsTab ctx={ctx} />
+              </Tab>
+            </TabView>
+          </Group>
+          <VStack
+            padding={{ bottom: 60, horizontal: 12 }}
+            animation={{
+              animation: Animation.smooth({ duration: 0.35 }),
+              value: data.active
+                ? `${data.active.id}-${isPaused(data.active)}`
+                : "",
+            }}
+          >
+            {data.active && activeGame ? (
+              <Group
+                transition={Transition.move("bottom")
+                  .combined(Transition.opacity())
+                  .animation(Animation.smooth({ duration: 0.35 }))}
+              >
+                <MiniPlayer ctx={ctx} game={activeGame} namespace={namespace} />
+              </Group>
+            ) : null}
+          </VStack>
+        </ZStack>
+      )}
+    </NamespaceReader>
   )
 }
 
 // タブバーの上に浮くミニプレイヤー（計測中のみ表示）
-function MiniPlayer({ ctx, game }: { ctx: Ctx; game: Game }) {
+// ピル全体をズーム遷移の起点にして、プレイヤーシートへ形状変化させる
+function MiniPlayer({
+  ctx,
+  game,
+  namespace,
+}: {
+  ctx: Ctx
+  game: Game
+  namespace?: any
+}) {
   const active = ctx.data.active
   if (!active) return null
   const paused = isPaused(active)
@@ -500,6 +532,9 @@ function MiniPlayer({ ctx, game }: { ctx: Ctx; game: Game }) {
         shape: { type: "rect", cornerRadius: 32 },
       }}
       contentShape={{ type: "rect", cornerRadius: 32 }}
+      matchedTransitionSource={
+        namespace ? { id: "playing", namespace } : undefined
+      }
       onTapGesture={ctx.openPlaying}
     >
       <CoverImage game={game} width={36} height={48} cornerRadius={6} />
@@ -884,7 +919,15 @@ function EditPostSheet({
 
 // ---------- playing detail sheet (50% bottom sheet from mini player) ----------
 
-function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+function PlayingSheet({
+  ctx,
+  namespace,
+  onClose,
+}: {
+  ctx: Ctx
+  namespace?: any
+  onClose: () => void
+}) {
   const { data } = ctx
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   const active = data.active
@@ -893,7 +936,13 @@ function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const paused = isPaused(active)
 
   return (
-    <NavigationStack>
+    <NavigationStack
+      navigationTransition={
+        namespace
+          ? { type: "zoom", namespace, sourceID: "playing" }
+          : undefined
+      }
+    >
       <List
         listStyle="plain"
         navigationTitle={paused ? "一時停止中" : "プレイ中"}
@@ -947,30 +996,39 @@ function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
                 ) : null}
               </VStack>
             </HStack>
-            <HStack spacing={16}>
+            <HStack spacing={12}>
               {paused ? (
-                <Button
+                <PillButton
                   title="再開"
                   systemImage="play.fill"
                   action={ctx.resumeTimer}
+                  bg="rgba(120,120,128,0.16)"
+                  fg="label"
                 />
               ) : (
-                <Button
+                <PillButton
                   title="一時停止"
                   systemImage="pause.fill"
                   action={ctx.pauseTimer}
+                  bg="rgba(120,120,128,0.16)"
+                  fg="label"
                 />
               )}
-              <Button
+              <PillButton
                 title="終了して保存"
                 systemImage="stop.fill"
                 action={ctx.finishTimer}
+                bg={ACCENT}
+                fg="#ffffff"
               />
             </HStack>
-            <Button
+            <PillButton
               title="記録を破棄"
-              role="destructive"
+              systemImage="trash"
               action={() => setConfirmingDiscard(true)}
+              bg="rgba(255,59,48,0.12)"
+              fg="#ff453a"
+              compact
             />
           </VStack>
         </Section>
