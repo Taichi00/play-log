@@ -1643,28 +1643,59 @@ function FilterEntryRow({
   )
 }
 
-// Grid as a single List row in its own section, so the games area is a
-// separate group from the filter rows above it. Insets match the old
-// ScrollView page padding (16pt sides) to keep cover size unchanged.
-function GameGridRow({
+// Hand-drawn twin of FilterEntryRow for grid mode. Grid mode cannot
+// live inside a List: NavigationLinks nested in a List row make the
+// system attach a disclosure chevron to the row and reserve accessory
+// space, which shifted the grid left and shrank its margins (v0.5.6),
+// and Scripting has no navigationLinkIndicatorVisibility API. So grid
+// mode uses ScrollView (the proven v0.5.5 layout) and this row copies
+// the List row metrics measured on device: height 54, leading 16,
+// icon frame 28, spacing 12, count-to-chevron spacing 8, chevron 13pt,
+// separator starting at 56 (= 16 + 28 + 12) with 0.5 height.
+function FilterEntryRowHand({
   ctx,
-  games,
   namespace,
-  topInset = 12,
+  kind,
 }: {
   ctx: Ctx
-  games: Game[]
   namespace?: any
-  topInset?: number
+  kind: FilterKind
 }) {
+  const values = filterValues(ctx.dataObs.value, kind)
   return (
-    <VStack
-      spacing={0}
-      frame={{ maxWidth: "infinity" }}
-      listRowInsets={{ top: topInset, bottom: 16, leading: 16, trailing: 16 }}
-      listRowSeparator="hidden"
-    >
-      <GameGrid ctx={ctx} games={games} namespace={namespace} />
+    <VStack spacing={0} frame={{ maxWidth: "infinity" }}>
+      <NavigationLink
+        destination={
+          <FilterValuesPage ctx={ctx} namespace={namespace} kind={kind} />
+        }
+      >
+        <HStack spacing={12} frame={{ height: 54, maxWidth: "infinity" }}>
+          <Image
+            systemName={FILTER_META[kind].icon}
+            font={20}
+            foregroundStyle={FILTER_META[kind].color}
+            frame={{ width: 28 }}
+          />
+          <Text foregroundStyle="label">{FILTER_META[kind].title}</Text>
+          <Spacer />
+          <HStack spacing={8}>
+            <Text foregroundStyle="secondaryLabel">
+              {String(values.length)}
+            </Text>
+            <Image
+              systemName="chevron.right"
+              font={13}
+              fontWeight="semibold"
+              foregroundStyle="secondaryLabel"
+            />
+          </HStack>
+        </HStack>
+      </NavigationLink>
+      <Rectangle
+        fill="separator"
+        frame={{ height: 0.5, maxWidth: "infinity" }}
+        padding={{ leading: 56 }}
+      />
     </VStack>
   )
 }
@@ -1741,6 +1772,23 @@ function FilteredGamesPage({
     gameSortOf(data)
   )
   const grid = gameViewModeOf(data) === "grid"
+  if (grid && games.length) {
+    return (
+      <ScrollView
+        navigationTitle={label}
+        safeAreaInset={miniPlayerInset(!!data.active)}
+        toolbar={gamesToolbar(ctx)}
+      >
+        <VStack
+          spacing={0}
+          padding={{ top: 16, bottom: 16, leading: 16, trailing: 16 }}
+          frame={{ maxWidth: "infinity" }}
+        >
+          <GameGrid ctx={ctx} games={games} namespace={namespace} />
+        </VStack>
+      </ScrollView>
+    )
+  }
   return (
     <List
       listStyle="plain"
@@ -1749,25 +1797,9 @@ function FilteredGamesPage({
       toolbar={gamesToolbar(ctx)}
     >
       {games.length ? (
-        grid ? (
-          <Section>
-            <GameGridRow
-              ctx={ctx}
-              games={games}
-              namespace={namespace}
-              topInset={16}
-            />
-          </Section>
-        ) : (
-          games.map((game) => (
-            <GameRow
-              key={game.id}
-              ctx={ctx}
-              game={game}
-              namespace={namespace}
-            />
-          ))
-        )
+        games.map((game) => (
+          <GameRow key={game.id} ctx={ctx} game={game} namespace={namespace} />
+        ))
       ) : (
         <Section>
           <Text foregroundStyle="secondaryLabel">ゲームがありません</Text>
@@ -1816,12 +1848,71 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
     content: <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />,
   }
 
-  // One List container for both view modes: the filter rows above are
-  // always the same List rows, and only the games section below them
-  // switches between rows and a single grid row. (Previously grid mode
-  // used ScrollView+VStack with hand-drawn chevrons/separators, so the
-  // filter rows shifted slightly between modes.)
+  // List mode is a List; grid mode is a ScrollView. Putting the grid
+  // inside a List row (v0.5.6) made the system attach disclosure
+  // chevrons to the grid rows and reserve accessory space, shifting
+  // the grid and shrinking its margins. Grid mode therefore keeps the
+  // proven ScrollView layout (16pt sides) and draws the filter rows
+  // by hand with List-row metrics (FilterEntryRowHand) so they do not
+  // move between modes.
   const grid = gameViewModeOf(data) === "grid"
+  if (grid) {
+    return (
+      <NavigationStack>
+        <ScrollView
+          navigationTitle="ゲーム"
+          safeAreaInset={miniPlayerInset(!!data.active)}
+          searchable={searchable}
+          toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+          sheet={sheet}
+        >
+          <VStack
+            spacing={0}
+            padding={{ bottom: 16, leading: 16, trailing: 16 }}
+            frame={{ maxWidth: "infinity" }}
+          >
+            {!searching ? (
+              <VStack spacing={0} frame={{ maxWidth: "infinity" }}>
+                <FilterEntryRowHand ctx={ctx} namespace={namespace} kind="platform" />
+                <FilterEntryRowHand ctx={ctx} namespace={namespace} kind="genre" />
+                <FilterEntryRowHand ctx={ctx} namespace={namespace} kind="company" />
+              </VStack>
+            ) : null}
+            {games.length ? (
+              <VStack spacing={8} frame={{ maxWidth: "infinity" }}>
+                {searching ? (
+                  <HStack padding={{ top: 12 }}>
+                    <Text font={13} foregroundStyle="secondaryLabel">
+                      検索結果
+                    </Text>
+                    <Spacer />
+                    <Text font={13} foregroundStyle="secondaryLabel">
+                      {`${games.length}本`}
+                    </Text>
+                  </HStack>
+                ) : null}
+                <VStack
+                  spacing={0}
+                  padding={{ top: searching ? 0 : 12 }}
+                  frame={{ maxWidth: "infinity" }}
+                >
+                  <GameGrid ctx={ctx} games={games} namespace={namespace} />
+                </VStack>
+              </VStack>
+            ) : (
+              <Text
+                foregroundStyle="secondaryLabel"
+                padding={{ top: 16 }}
+                frame={{ maxWidth: "infinity", alignment: "leading" }}
+              >
+                {emptyMessage}
+              </Text>
+            )}
+          </VStack>
+        </ScrollView>
+      </NavigationStack>
+    )
+  }
   return (
     <NavigationStack>
       <List
@@ -1840,40 +1931,24 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
           </Section>
         ) : null}
         {games.length ? (
-          grid ? (
-            <Section
-              header={
-                searching ? (
-                  <HStack>
-                    <Text>検索結果</Text>
-                    <Spacer />
-                    <Text>{`${games.length}本`}</Text>
-                  </HStack>
-                ) : undefined
-              }
-            >
-              <GameGridRow ctx={ctx} games={games} namespace={namespace} />
-            </Section>
-          ) : (
-            <Section
-              header={
-                <HStack>
-                  <Text>{searching ? "検索結果" : "ゲーム"}</Text>
-                  <Spacer />
-                  <Text>{`${games.length}本`}</Text>
-                </HStack>
-              }
-            >
-              {games.map((game) => (
-                <GameRow
-                  key={game.id}
-                  ctx={ctx}
-                  game={game}
-                  namespace={namespace}
-                />
-              ))}
-            </Section>
-          )
+          <Section
+            header={
+              <HStack>
+                <Text>{searching ? "検索結果" : "ゲーム"}</Text>
+                <Spacer />
+                <Text>{`${games.length}本`}</Text>
+              </HStack>
+            }
+          >
+            {games.map((game) => (
+              <GameRow
+                key={game.id}
+                ctx={ctx}
+                game={game}
+                namespace={namespace}
+              />
+            ))}
+          </Section>
         ) : (
           <Section>
             <Text foregroundStyle="secondaryLabel">{emptyMessage}</Text>
@@ -3178,7 +3253,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.6</Text>
+            <Text>0.5.7</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
