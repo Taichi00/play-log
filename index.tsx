@@ -1969,7 +1969,14 @@ function GameDetail({
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
-          <PlatformBadge platform={game.platform} />
+          <VStack spacing={6}>
+            <PlatformBadge platform={game.platform} />
+            {game.companies && game.companies.length > 0 ? (
+              <Text font={13} foregroundStyle={fg2} lineLimit={1}>
+                {game.companies.join("・")}
+              </Text>
+            ) : null}
+          </VStack>
           <HStack spacing={24}>
             <VStack spacing={2}>
               <Text fontWeight="semibold" foregroundStyle={fg}>
@@ -3060,7 +3067,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.0</Text>
+            <Text>0.5.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
