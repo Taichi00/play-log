@@ -1,0 +1,1759 @@
+// PlayLog - ゲームのプレイ時間記録アプリ (Scripting)
+//
+// Tabs: フィード / ゲーム / 統計 / 設定
+// - IGDB検索でカバー付き登録（機種ごとに別ゲーム）
+// - タイマー（1本だけ・一時停止あり・Live Activity）＋手入力記録
+// - プレイ中にテキスト投稿（経過タイムスタンプ付き）
+// - 統計はプレイ時間集計中心
+// データは Documents/PlayLog/ に保存。認証情報はKeychainのみ。
+
+import {
+  BarChart,
+  Button,
+  Chart,
+  Form,
+  Group,
+  HStack,
+  Image,
+  LabeledContent,
+  List,
+  Navigation,
+  NavigationLink,
+  NavigationStack,
+  Picker,
+  ProgressView,
+  RoundedRectangle,
+  Script,
+  Section,
+  SecureField,
+  Spacer,
+  Tab,
+  TabView,
+  Text,
+  TextField,
+  VStack,
+  DatePicker,
+  useEffect,
+  useObservable,
+  useRef,
+  useState,
+} from "scripting"
+import {
+  ActiveTimer,
+  Game,
+  PLATFORM_PRESETS,
+  Period,
+  PlayLogData,
+  Post,
+  Session,
+  activeElapsedSec,
+  computeStats,
+  coverPath,
+  emptyData,
+  fmtClock,
+  fmtDate,
+  fmtDateTime,
+  fmtDuration,
+  gameLastPlayedAt,
+  gameTotalSec,
+  isPaused,
+  loadData,
+  makeBackup,
+  parseBackup,
+  saveData,
+  uid,
+} from "./core"
+import {
+  IgdbCandidate,
+  clearCredentials,
+  downloadCover,
+  getCredentials,
+  hasCredentials,
+  saveCredentials,
+  searchGames,
+} from "./igdb"
+import { PlayLiveActivity, PlayState } from "./live_activity"
+
+declare const FileManager: any
+declare const DocumentPicker: any
+declare const ShareSheet: any
+declare const Pasteboard: any
+declare const Dialog: any
+declare const Data: any
+
+const ACCENT = "#6C5CE7"
+
+type Ctx = {
+  data: PlayLogData
+  now: number
+  update: (next: PlayLogData) => void
+  startTimer: (gameId: string) => void
+  pauseTimer: () => void
+  resumeTimer: () => void
+  finishTimer: () => void
+  discardTimer: () => void
+  addPost: (text: string) => void
+  openPlaying: () => void
+}
+
+function App() {
+  const selection = useObservable<string>("feed")
+  const [data, setData] = useState<PlayLogData>(emptyData())
+  const [loaded, setLoaded] = useState(false)
+  const [now, setNow] = useState(Date.now())
+  const [showPlaying, setShowPlaying] = useState(false)
+  const dataRef = useRef<PlayLogData>(emptyData())
+  const activityRef = useRef<any>(null)
+
+  useEffect(() => {
+    void (async () => {
+      const loadedData = await loadData()
+      dataRef.current = loadedData
+      setData(loadedData)
+      setLoaded(true)
+      if (loadedData.active) void syncLiveActivity(loadedData, true)
+    })()
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+
+  function update(next: PlayLogData) {
+    dataRef.current = next
+    setData(next)
+    void saveData(next)
+  }
+
+  function playState(d: PlayLogData): PlayState | null {
+    if (!d.active) return null
+    const game = d.games.find((g) => g.id === d.active!.gameId)
+    if (!game) return null
+    const elapsed = activeElapsedSec(d.active, Date.now())
+    const fromMs = Date.now() - elapsed * 1000
+    return {
+      title: game.title,
+      platform: game.platform,
+      paused: isPaused(d.active),
+      elapsedText: fmtClock(elapsed),
+      fromMs,
+      toMs: fromMs + 7 * 24 * 3600 * 1000,
+    }
+  }
+
+  async function syncLiveActivity(d: PlayLogData, startIfNeeded = false) {
+    const state = playState(d)
+    try {
+      if (!state) {
+        if (activityRef.current) {
+          await activityRef.current.end(
+            {
+              title: "",
+              platform: "",
+              paused: true,
+              elapsedText: "0:00",
+              fromMs: Date.now(),
+              toMs: Date.now(),
+            },
+            { dismissTimeInterval: 0 }
+          )
+          activityRef.current = null
+        }
+        return
+      }
+      if (!activityRef.current) {
+        if (!startIfNeeded) return
+        const activity = PlayLiveActivity()
+        if (await activity.start(state)) activityRef.current = activity
+      } else {
+        await activityRef.current.update(state)
+      }
+    } catch (e) {
+      // Live Activity is best-effort; the timer itself is in the data file.
+    }
+  }
+
+  function startTimer(gameId: string) {
+    const current = dataRef.current
+    if (current.active) return
+    const next: PlayLogData = {
+      ...current,
+      active: {
+        id: uid(),
+        gameId,
+        startedAt: Date.now(),
+        accumulatedSec: 0,
+        runningSince: Date.now(),
+      },
+    }
+    update(next)
+    void syncLiveActivity(next, true)
+    setShowPlaying(true)
+  }
+
+  function pauseTimer() {
+    const current = dataRef.current
+    if (!current.active || isPaused(current.active)) return
+    const next: PlayLogData = {
+      ...current,
+      active: {
+        ...current.active,
+        accumulatedSec: activeElapsedSec(current.active, Date.now()),
+        runningSince: null,
+      },
+    }
+    update(next)
+    void syncLiveActivity(next)
+  }
+
+  function resumeTimer() {
+    const current = dataRef.current
+    if (!current.active || !isPaused(current.active)) return
+    const next: PlayLogData = {
+      ...current,
+      active: { ...current.active, runningSince: Date.now() },
+    }
+    update(next)
+    void syncLiveActivity(next, true)
+  }
+
+  function finishTimer() {
+    const current = dataRef.current
+    if (!current.active) return
+    const durationSec = Math.round(
+      activeElapsedSec(current.active, Date.now())
+    )
+    const session: Session = {
+      id: current.active.id,
+      gameId: current.active.gameId,
+      startedAt: current.active.startedAt,
+      endedAt: Date.now(),
+      durationSec,
+      source: "timer",
+    }
+    const next: PlayLogData = {
+      ...current,
+      sessions: [session, ...current.sessions],
+      active: null,
+    }
+    update(next)
+    void syncLiveActivity(next)
+    setShowPlaying(false)
+  }
+
+  function discardTimer() {
+    const current = dataRef.current
+    if (!current.active) return
+    // Posts made during a discarded session are removed with it.
+    const next: PlayLogData = {
+      ...current,
+      posts: current.posts.filter((p) => p.sessionId !== current.active!.id),
+      active: null,
+    }
+    update(next)
+    void syncLiveActivity(next)
+    setShowPlaying(false)
+  }
+
+  function addPost(text: string) {
+    const current = dataRef.current
+    if (!current.active || !text.trim()) return
+    const post: Post = {
+      id: uid(),
+      gameId: current.active.gameId,
+      sessionId: current.active.id,
+      text: text.trim(),
+      createdAt: Date.now(),
+      elapsedSec: Math.round(activeElapsedSec(current.active, Date.now())),
+    }
+    update({ ...current, posts: [post, ...current.posts] })
+  }
+
+  const ctx: Ctx = {
+    data,
+    now,
+    update,
+    startTimer,
+    pauseTimer,
+    resumeTimer,
+    finishTimer,
+    discardTimer,
+    addPost,
+    openPlaying: () => setShowPlaying(true),
+  }
+
+  if (!loaded) {
+    return (
+      <VStack spacing={12} padding>
+        <ProgressView />
+        <Text foregroundStyle="secondaryLabel">読み込み中…</Text>
+      </VStack>
+    )
+  }
+
+  return (
+    <Group
+      sheet={{
+        isPresented: showPlaying && !!data.active,
+        onChanged: (presented: boolean) => {
+          if (!presented) setShowPlaying(false)
+        },
+        content: data.active ? (
+          <PlayingSheet ctx={ctx} onClose={() => setShowPlaying(false)} />
+        ) : (
+          <Text> </Text>
+        ),
+      }}
+    >
+      <TabView selection={selection}>
+        <Tab title="フィード" systemImage="text.bubble" value="feed">
+          <FeedTab ctx={ctx} />
+        </Tab>
+        <Tab title="ゲーム" systemImage="gamecontroller" value="games">
+          <GamesTab ctx={ctx} />
+        </Tab>
+        <Tab title="統計" systemImage="chart.bar" value="stats">
+          <StatsTab ctx={ctx} />
+        </Tab>
+        <Tab title="設定" systemImage="gearshape" value="settings">
+          <SettingsTab ctx={ctx} />
+        </Tab>
+      </TabView>
+    </Group>
+  )
+}
+
+// ---------- shared UI pieces ----------
+
+function CoverImage({
+  game,
+  width,
+  height,
+}: {
+  game: Game
+  width: number
+  height: number
+}) {
+  const path = coverPath(game)
+  const placeholder = (
+    <RoundedRectangle
+      fill="systemGray5"
+      frame={{ width, height }}
+      cornerRadius={8}
+    />
+  )
+  if (path) {
+    return (
+      <Image
+        filePath={path}
+        resizable
+        scaleToFill
+        frame={{ width, height }}
+        clipShape={{ type: "rect", cornerRadius: 8 }}
+      />
+    )
+  }
+  if (game.coverUrl) {
+    return (
+      <Image
+        imageUrl={game.coverUrl}
+        resizable
+        scaleToFill
+        frame={{ width, height }}
+        clipShape={{ type: "rect", cornerRadius: 8 }}
+        placeholder={placeholder}
+      />
+    )
+  }
+  return placeholder
+}
+
+function PlatformBadge({ platform }: { platform: string }) {
+  return (
+    <Text
+      font={11}
+      fontWeight="semibold"
+      foregroundStyle="white"
+      padding={{ horizontal: 7, vertical: 3 }}
+      background={ACCENT}
+      clipShape="capsule"
+    >
+      {platform}
+    </Text>
+  )
+}
+
+function PostRow({
+  post,
+  game,
+  showGame,
+  onEdit,
+  onDelete,
+}: {
+  post: Post
+  game?: Game
+  showGame: boolean
+  onEdit: () => void
+  onDelete: () => void
+}) {
+  return (
+    <HStack
+      alignment="top"
+      spacing={12}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      contextMenu={{
+        menuItems: (
+          <Group>
+            <Button title="編集" systemImage="pencil" action={onEdit} />
+            <Button
+              title="削除"
+              systemImage="trash"
+              role="destructive"
+              action={onDelete}
+            />
+          </Group>
+        ),
+      }}
+    >
+      {showGame && game ? (
+        <CoverImage game={game} width={44} height={58} />
+      ) : null}
+      <VStack alignment="leading" spacing={4}>
+        {showGame && game ? (
+          <HStack spacing={6}>
+            <Text fontWeight="semibold" lineLimit={1}>
+              {game.title}
+            </Text>
+            <PlatformBadge platform={game.platform} />
+          </HStack>
+        ) : null}
+        <Text>{post.text}</Text>
+        <Text font={12} foregroundStyle="secondaryLabel">
+          {fmtDateTime(post.createdAt)}
+          {post.elapsedSec != null
+            ? ` ・ 開始から${fmtClock(post.elapsedSec)}`
+            : ""}
+        </Text>
+      </VStack>
+      <Spacer />
+    </HStack>
+  )
+}
+
+async function confirmDelete(message: string): Promise<boolean> {
+  try {
+    return await Dialog.confirm({
+      title: "削除しますか？",
+      message,
+      cancelLabel: "キャンセル",
+      confirmLabel: "削除",
+    })
+  } catch (e) {
+    return false
+  }
+}
+
+// ---------- feed tab ----------
+
+function FeedTab({ ctx }: { ctx: Ctx }) {
+  const { data } = ctx
+  const [editingPost, setEditingPost] = useState<Post | null>(null)
+  const posts = [...data.posts].sort((a, b) => b.createdAt - a.createdAt)
+  const gameById = new Map(data.games.map((g) => [g.id, g]))
+  const activeGame = data.active
+    ? gameById.get(data.active.gameId)
+    : undefined
+  const recentGames = [...data.games]
+    .sort(
+      (a, b) =>
+        (gameLastPlayedAt(data, b.id) || b.createdAt) -
+        (gameLastPlayedAt(data, a.id) || a.createdAt)
+    )
+    .slice(0, 5)
+
+  return (
+    <NavigationStack>
+      <List
+        listStyle="plain"
+        navigationTitle="PlayLog"
+        sheet={{
+          isPresented: editingPost !== null,
+          onChanged: (presented: boolean) => {
+            if (!presented) setEditingPost(null)
+          },
+          content: editingPost ? (
+            <EditPostSheet
+              key={editingPost.id}
+              post={editingPost}
+              onSave={(text) => {
+                ctx.update({
+                  ...data,
+                  posts: data.posts.map((p) =>
+                    p.id === editingPost.id ? { ...p, text } : p
+                  ),
+                })
+                setEditingPost(null)
+              }}
+              onClose={() => setEditingPost(null)}
+            />
+          ) : (
+            <Text> </Text>
+          ),
+        }}
+      >
+        {data.active && activeGame ? (
+          <Section>
+            <Button action={ctx.openPlaying}>
+              <HStack spacing={12}>
+                <CoverImage game={activeGame} width={44} height={58} />
+                <VStack alignment="leading" spacing={3}>
+                  <Text fontWeight="semibold" lineLimit={1}>
+                    {activeGame.title}
+                  </Text>
+                  <Text font={13} foregroundStyle="secondaryLabel">
+                    {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
+                    {activeGame.platform}
+                  </Text>
+                </VStack>
+                <Spacer />
+                <Text font={20} fontWeight="semibold" monospaced>
+                  {fmtClock(activeElapsedSec(data.active, ctx.now))}
+                </Text>
+              </HStack>
+            </Button>
+          </Section>
+        ) : recentGames.length ? (
+          <Section header={<Text>最近遊んだゲームから開始</Text>}>
+            {recentGames.map((game) => (
+              <HStack key={game.id} spacing={12}>
+                <CoverImage game={game} width={36} height={48} />
+                <VStack alignment="leading" spacing={3}>
+                  <Text fontWeight="semibold" lineLimit={1}>
+                    {game.title}
+                  </Text>
+                  <Text font={12} foregroundStyle="secondaryLabel">
+                    {game.platform} ・ 累計
+                    {fmtDuration(gameTotalSec(data, game.id))}
+                  </Text>
+                </VStack>
+                <Spacer />
+                <Button
+                  title="開始"
+                  systemImage="play.fill"
+                  action={() => ctx.startTimer(game.id)}
+                />
+              </HStack>
+            ))}
+          </Section>
+        ) : null}
+
+        <Section header={<Text>フィード</Text>}>
+          {posts.length ? (
+            posts.map((post) => (
+              <PostRow
+                key={post.id}
+                post={post}
+                game={gameById.get(post.gameId)}
+                showGame={true}
+                onEdit={() => setEditingPost(post)}
+                onDelete={() => {
+                  void (async () => {
+                    if (await confirmDelete("この投稿を削除します。")) {
+                      ctx.update({
+                        ...ctx.data,
+                        posts: ctx.data.posts.filter((p) => p.id !== post.id),
+                      })
+                    }
+                  })()
+                }}
+              />
+            ))
+          ) : (
+            <Text foregroundStyle="secondaryLabel">
+              まだ投稿がありません。ゲームを始めて、思ったことを残してみよう。
+            </Text>
+          )}
+        </Section>
+      </List>
+    </NavigationStack>
+  )
+}
+
+function EditPostSheet({
+  post,
+  onSave,
+  onClose,
+}: {
+  post: Post
+  onSave: (text: string) => void
+  onClose: () => void
+}) {
+  const [text, setText] = useState(post.text)
+  return (
+    <NavigationStack>
+      <Form
+        navigationTitle="投稿を編集"
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title="保存"
+              disabled={!text.trim()}
+              action={() => onSave(text.trim())}
+            />
+          ),
+        }}
+      >
+        <Section>
+          <TextField
+            title=""
+            value={text}
+            onChanged={setText}
+            prompt="思ったこと"
+            axis="vertical"
+            lineLimit={{ min: 3, max: 8 }}
+            autofocus={true}
+          />
+        </Section>
+      </Form>
+    </NavigationStack>
+  )
+}
+
+// ---------- playing sheet (timer + in-play posting) ----------
+
+function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const { data } = ctx
+  const [draft, setDraft] = useState("")
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  const [editingPost, setEditingPost] = useState<Post | null>(null)
+  const active = data.active
+  if (!active) return <Text> </Text>
+  const game = data.games.find((g) => g.id === active.gameId)
+  const paused = isPaused(active)
+  const sessionPosts = data.posts
+    .filter((p) => p.sessionId === active.id)
+    .sort((a, b) => b.createdAt - a.createdAt)
+
+  function submitPost() {
+    if (!draft.trim()) return
+    ctx.addPost(draft)
+    setDraft("")
+  }
+
+  return (
+    <NavigationStack>
+      <List
+        listStyle="plain"
+        navigationTitle={paused ? "一時停止中" : "プレイ中"}
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: (
+            <Button title="閉じる" action={onClose} />
+          ),
+        }}
+        sheet={{
+          isPresented: editingPost !== null,
+          onChanged: (presented: boolean) => {
+            if (!presented) setEditingPost(null)
+          },
+          content: editingPost ? (
+            <EditPostSheet
+              key={editingPost.id}
+              post={editingPost}
+              onSave={(text) => {
+                ctx.update({
+                  ...ctx.data,
+                  posts: ctx.data.posts.map((p) =>
+                    p.id === editingPost.id ? { ...p, text } : p
+                  ),
+                })
+                setEditingPost(null)
+              }}
+              onClose={() => setEditingPost(null)}
+            />
+          ) : (
+            <Text> </Text>
+          ),
+        }}
+        confirmationDialog={{
+          isPresented: confirmingDiscard,
+          onChanged: setConfirmingDiscard,
+          title: "この記録を破棄しますか？投稿も一緒に削除されます。",
+          actions: (
+            <Group>
+              <Button
+                title="破棄する"
+                role="destructive"
+                action={ctx.discardTimer}
+              />
+              <Button title="キャンセル" role="cancel" action={() => {}} />
+            </Group>
+          ),
+        }}
+      >
+        <Section>
+          <VStack spacing={10} frame={{ maxWidth: "infinity" }}>
+            {game ? <CoverImage game={game} width={120} height={160} /> : null}
+            <Text font={20} fontWeight="bold" lineLimit={2}>
+              {game ? game.title : ""}
+            </Text>
+            {game ? <PlatformBadge platform={game.platform} /> : null}
+            <Text font={44} fontWeight="semibold" monospaced>
+              {fmtClock(activeElapsedSec(active, ctx.now))}
+            </Text>
+            <HStack spacing={16}>
+              {paused ? (
+                <Button
+                  title="再開"
+                  systemImage="play.fill"
+                  action={ctx.resumeTimer}
+                />
+              ) : (
+                <Button
+                  title="一時停止"
+                  systemImage="pause.fill"
+                  action={ctx.pauseTimer}
+                />
+              )}
+              <Button
+                title="終了して保存"
+                systemImage="stop.fill"
+                action={ctx.finishTimer}
+              />
+            </HStack>
+            <Button
+              title="記録を破棄"
+              role="destructive"
+              action={() => setConfirmingDiscard(true)}
+            />
+          </VStack>
+        </Section>
+
+        <Section header={<Text>ひとこと投稿</Text>}>
+          <HStack spacing={8}>
+            <TextField
+              title=""
+              value={draft}
+              onChanged={setDraft}
+              prompt="今思ったことをそのまま…"
+              submitLabel="send"
+              onSubmit={submitPost}
+            />
+            <Button
+              title="投稿"
+              disabled={!draft.trim()}
+              action={submitPost}
+            />
+          </HStack>
+          {sessionPosts.map((post) => (
+            <PostRow
+              key={post.id}
+              post={post}
+              game={game}
+              showGame={false}
+              onEdit={() => setEditingPost(post)}
+              onDelete={() => {
+                void (async () => {
+                  if (await confirmDelete("この投稿を削除します。")) {
+                    ctx.update({
+                      ...ctx.data,
+                      posts: ctx.data.posts.filter((p) => p.id !== post.id),
+                    })
+                  }
+                })()
+              }}
+            />
+          ))}
+        </Section>
+      </List>
+    </NavigationStack>
+  )
+}
+
+// ---------- games tab ----------
+
+function GamesTab({ ctx }: { ctx: Ctx }) {
+  const { data } = ctx
+  const [showAdd, setShowAdd] = useState(false)
+  const [query, setQuery] = useState("")
+  const games = [...data.games]
+    .filter(
+      (g) =>
+        !query.trim() ||
+        g.title.toLowerCase().includes(query.trim().toLowerCase()) ||
+        g.platform.toLowerCase().includes(query.trim().toLowerCase())
+    )
+    .sort(
+      (a, b) =>
+        (gameLastPlayedAt(data, b.id) || b.createdAt) -
+        (gameLastPlayedAt(data, a.id) || a.createdAt)
+    )
+
+  return (
+    <NavigationStack>
+      <List
+        listStyle="plain"
+        navigationTitle="ゲーム"
+        searchable={{
+          value: query,
+          onChanged: setQuery,
+          placement: "navigationBarDrawerAlwaysDisplay",
+          prompt: "タイトル・機種で検索",
+        }}
+        toolbar={{
+          topBarTrailing: (
+            <Button
+              title=""
+              systemImage="plus"
+              action={() => setShowAdd(true)}
+            />
+          ),
+        }}
+        sheet={{
+          isPresented: showAdd,
+          onChanged: setShowAdd,
+          content: (
+            <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />
+          ),
+        }}
+      >
+        {games.length ? (
+          games.map((game) => (
+            <NavigationLink
+              key={game.id}
+              destination={<GameDetail ctx={ctx} gameId={game.id} />}
+            >
+              <HStack spacing={12}>
+                <CoverImage game={game} width={44} height={58} />
+                <VStack alignment="leading" spacing={4}>
+                  <Text fontWeight="semibold" lineLimit={2}>
+                    {game.title}
+                  </Text>
+                  <HStack spacing={6}>
+                    <PlatformBadge platform={game.platform} />
+                    <Text font={12} foregroundStyle="secondaryLabel">
+                      累計{fmtDuration(gameTotalSec(data, game.id))}
+                    </Text>
+                  </HStack>
+                </VStack>
+                <Spacer />
+                {data.active && data.active.gameId === game.id ? (
+                  <Text font={13} foregroundStyle="systemGreen">
+                    プレイ中
+                  </Text>
+                ) : null}
+              </HStack>
+            </NavigationLink>
+          ))
+        ) : (
+          <Section>
+            <Text foregroundStyle="secondaryLabel">
+              まだゲームが登録されていません。右上の＋から追加しよう。
+            </Text>
+          </Section>
+        )}
+      </List>
+    </NavigationStack>
+  )
+}
+
+function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
+  const { data } = ctx
+  const game = data.games.find((g) => g.id === gameId)
+  const [editingSession, setEditingSession] = useState<Session | null>(null)
+  const [showManual, setShowManual] = useState(false)
+  const [editingPost, setEditingPost] = useState<Post | null>(null)
+  if (!game) {
+    return (
+      <List navigationTitle="ゲーム">
+        <Text foregroundStyle="secondaryLabel">このゲームは削除されました。</Text>
+      </List>
+    )
+  }
+  const sessions = data.sessions
+    .filter((s) => s.gameId === gameId)
+    .sort((a, b) => b.startedAt - a.startedAt)
+  const posts = data.posts
+    .filter((p) => p.gameId === gameId)
+    .sort((a, b) => b.createdAt - a.createdAt)
+  const isActive = data.active && data.active.gameId === gameId
+  const last = gameLastPlayedAt(data, gameId)
+
+  return (
+    <List
+      listStyle="plain"
+      navigationTitle={game.title}
+      navigationBarTitleDisplayMode="inline"
+      sheet={{
+        isPresented: showManual || editingSession !== null || editingPost !== null,
+        onChanged: (presented: boolean) => {
+          if (!presented) {
+            setShowManual(false)
+            setEditingSession(null)
+            setEditingPost(null)
+          }
+        },
+        content: editingPost ? (
+          <EditPostSheet
+            key={editingPost.id}
+            post={editingPost}
+            onSave={(text) => {
+              ctx.update({
+                ...ctx.data,
+                posts: ctx.data.posts.map((p) =>
+                  p.id === editingPost.id ? { ...p, text } : p
+                ),
+              })
+              setEditingPost(null)
+            }}
+            onClose={() => setEditingPost(null)}
+          />
+        ) : (
+          <SessionEditSheet
+            key={editingSession ? editingSession.id : "new"}
+            session={editingSession}
+            onSave={(startedAt, durationSec) => {
+              if (editingSession) {
+                ctx.update({
+                  ...ctx.data,
+                  sessions: ctx.data.sessions.map((s) =>
+                    s.id === editingSession.id
+                      ? { ...s, startedAt, durationSec }
+                      : s
+                  ),
+                })
+              } else {
+                const session: Session = {
+                  id: uid(),
+                  gameId,
+                  startedAt,
+                  durationSec,
+                  source: "manual",
+                }
+                ctx.update({
+                  ...ctx.data,
+                  sessions: [session, ...ctx.data.sessions],
+                })
+              }
+              setShowManual(false)
+              setEditingSession(null)
+            }}
+            onClose={() => {
+              setShowManual(false)
+              setEditingSession(null)
+            }}
+          />
+        ),
+      }}
+    >
+      <Section>
+        <VStack spacing={10} frame={{ maxWidth: "infinity" }}>
+          <CoverImage game={game} width={140} height={186} />
+          <Text font={20} fontWeight="bold">
+            {game.title}
+          </Text>
+          {game.originalTitle ? (
+            <Text font={13} foregroundStyle="secondaryLabel">
+              {game.originalTitle}
+            </Text>
+          ) : null}
+          <PlatformBadge platform={game.platform} />
+          <HStack spacing={20}>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">
+                {fmtDuration(gameTotalSec(data, gameId))}
+              </Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                累計
+              </Text>
+            </VStack>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">{sessions.length}回</Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                セッション
+              </Text>
+            </VStack>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">{last ? fmtDate(last) : "-"}</Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                最終プレイ
+              </Text>
+            </VStack>
+          </HStack>
+          {isActive ? (
+            <Button
+              title="プレイ中画面を開く"
+              systemImage="timer"
+              action={ctx.openPlaying}
+            />
+          ) : data.active ? (
+            <Text font={13} foregroundStyle="secondaryLabel">
+              別のゲームを計測中です
+            </Text>
+          ) : (
+            <Button
+              title="プレイ開始"
+              systemImage="play.fill"
+              action={() => ctx.startTimer(gameId)}
+            />
+          )}
+          <Button
+            title="手入力で記録を追加"
+            systemImage="square.and.pencil"
+            action={() => setShowManual(true)}
+          />
+        </VStack>
+      </Section>
+
+      <Section header={<Text>セッション履歴</Text>}>
+        {sessions.length ? (
+          sessions.map((session) => (
+            <HStack
+              key={session.id}
+              spacing={10}
+              contextMenu={{
+                menuItems: (
+                  <Group>
+                    <Button
+                      title="編集"
+                      systemImage="pencil"
+                      action={() => setEditingSession(session)}
+                    />
+                    <Button
+                      title="削除"
+                      systemImage="trash"
+                      role="destructive"
+                      action={() => {
+                        void (async () => {
+                          if (
+                            await confirmDelete(
+                              "このセッション記録を削除します。投稿は残ります。"
+                            )
+                          ) {
+                            ctx.update({
+                              ...ctx.data,
+                              sessions: ctx.data.sessions.filter(
+                                (s) => s.id !== session.id
+                              ),
+                            })
+                          }
+                        })()
+                      }}
+                    />
+                  </Group>
+                ),
+              }}
+            >
+              <Image
+                systemName={
+                  session.source === "timer" ? "timer" : "square.and.pencil"
+                }
+                foregroundStyle="secondaryLabel"
+              />
+              <VStack alignment="leading" spacing={2}>
+                <Text>{fmtDateTime(session.startedAt)}</Text>
+                <Text font={12} foregroundStyle="secondaryLabel">
+                  {session.source === "timer" ? "タイマー" : "手入力"}
+                </Text>
+              </VStack>
+              <Spacer />
+              <Text fontWeight="semibold">
+                {fmtDuration(session.durationSec)}
+              </Text>
+            </HStack>
+          ))
+        ) : (
+          <Text foregroundStyle="secondaryLabel">まだ記録がありません。</Text>
+        )}
+      </Section>
+
+      <Section header={<Text>投稿</Text>}>
+        {posts.length ? (
+          posts.map((post) => (
+            <PostRow
+              key={post.id}
+              post={post}
+              game={game}
+              showGame={false}
+              onEdit={() => setEditingPost(post)}
+              onDelete={() => {
+                void (async () => {
+                  if (await confirmDelete("この投稿を削除します。")) {
+                    ctx.update({
+                      ...ctx.data,
+                      posts: ctx.data.posts.filter((p) => p.id !== post.id),
+                    })
+                  }
+                })()
+              }}
+            />
+          ))
+        ) : (
+          <Text foregroundStyle="secondaryLabel">
+            プレイ中のひとことがここに集まります。
+          </Text>
+        )}
+      </Section>
+
+      <Section>
+        <Button
+          title="このゲームを削除"
+          role="destructive"
+          action={() => {
+            void (async () => {
+              if (ctx.data.active && ctx.data.active.gameId === gameId) {
+                await Dialog.alert({
+                  title: "計測中です",
+                  message:
+                    "このゲームのタイマーが動いています。終了または破棄してから削除してください。",
+                }).catch(() => {})
+                return
+              }
+              if (
+                await confirmDelete(
+                  `「${game.title}」と、そのセッション・投稿をすべて削除します。`
+                )
+              ) {
+                ctx.update({
+                  ...ctx.data,
+                  games: ctx.data.games.filter((g) => g.id !== gameId),
+                  sessions: ctx.data.sessions.filter(
+                    (s) => s.gameId !== gameId
+                  ),
+                  posts: ctx.data.posts.filter((p) => p.gameId !== gameId),
+                })
+              }
+            })()
+          }}
+        />
+      </Section>
+    </List>
+  )
+}
+
+function SessionEditSheet({
+  session,
+  onSave,
+  onClose,
+}: {
+  session: Session | null
+  onSave: (startedAt: number, durationSec: number) => void
+  onClose: () => void
+}) {
+  const [date, setDate] = useState(
+    session ? session.startedAt : Date.now()
+  )
+  const [minutes, setMinutes] = useState(
+    session ? String(Math.max(1, Math.round(session.durationSec / 60))) : "60"
+  )
+  const parsed = Number(minutes)
+  const valid = Number.isFinite(parsed) && parsed > 0
+  return (
+    <NavigationStack>
+      <Form
+        navigationTitle={session ? "記録を編集" : "手入力で記録"}
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title="保存"
+              disabled={!valid}
+              action={() => onSave(date, Math.round(parsed * 60))}
+            />
+          ),
+        }}
+      >
+        <Section>
+          <DatePicker
+            title="日時"
+            value={date}
+            onChanged={setDate}
+            displayedComponents={["date", "hourAndMinute"]}
+          />
+          <TextField
+            title="プレイ時間（分）"
+            value={minutes}
+            onChanged={setMinutes}
+            prompt="例: 90"
+            keyboardType="numberPad"
+          />
+          <HStack spacing={8}>
+            {[15, 30, 60, 120, 180].map((m) => (
+              <Button
+                key={m}
+                title={`${m}分`}
+                action={() => setMinutes(String(m))}
+              />
+            ))}
+          </HStack>
+        </Section>
+      </Form>
+    </NavigationStack>
+  )
+}
+
+// ---------- add game (IGDB search + manual) ----------
+
+function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const [term, setTerm] = useState("")
+  const [searching, setSearching] = useState(false)
+  const [results, setResults] = useState<IgdbCandidate[]>([])
+  const [message, setMessage] = useState(
+    hasCredentials()
+      ? ""
+      : "IGDB検索には設定画面でClient IDとClient Secretの入力が必要です。手入力でも登録できます。"
+  )
+  const [selected, setSelected] = useState<IgdbCandidate | null>(null)
+  const [manualTitle, setManualTitle] = useState("")
+  const [platform, setPlatform] = useState(PLATFORM_PRESETS[0])
+  const [customPlatform, setCustomPlatform] = useState("")
+  const [saving, setSaving] = useState(false)
+
+  const platformOptions = selected && selected.platforms.length
+    ? Array.from(new Set([...selected.platforms, ...PLATFORM_PRESETS]))
+    : PLATFORM_PRESETS
+  const chosenPlatform =
+    platform === "その他" && customPlatform.trim()
+      ? customPlatform.trim()
+      : platform
+
+  async function runSearch() {
+    if (!term.trim() || searching) return
+    setSearching(true)
+    setMessage("")
+    try {
+      const found = await searchGames(term)
+      setResults(found)
+      if (!found.length) {
+        setMessage("見つかりませんでした。手入力で登録できます。")
+      }
+    } catch (e) {
+      setMessage(String(e instanceof Error ? e.message : e))
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  async function register() {
+    if (saving) return
+    const title = selected ? selected.title : manualTitle.trim()
+    if (!title) return
+    const duplicate = ctx.data.games.some(
+      (g) =>
+        g.platform === chosenPlatform &&
+        ((selected && g.igdbId === selected.igdbId) ||
+          g.title.toLowerCase() === title.toLowerCase())
+    )
+    if (duplicate) {
+      const ok = await Dialog.confirm({
+        title: "すでに登録されています",
+        message: `「${title}」(${chosenPlatform}) は登録済みです。それでも追加しますか？`,
+        cancelLabel: "キャンセル",
+        confirmLabel: "追加する",
+      }).catch(() => false)
+      if (!ok) return
+    }
+    setSaving(true)
+    try {
+      const game: Game = {
+        id: uid(),
+        title,
+        originalTitle: selected ? selected.originalTitle : undefined,
+        platform: chosenPlatform,
+        igdbId: selected ? selected.igdbId : undefined,
+        coverUrl: selected ? selected.coverUrl : undefined,
+        createdAt: Date.now(),
+      }
+      game.coverFile = await downloadCover(game.coverUrl, game.id)
+      ctx.update({ ...ctx.data, games: [game, ...ctx.data.games] })
+      onClose()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <NavigationStack>
+      <Form
+        navigationTitle="ゲームを追加"
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title={saving ? "保存中…" : "登録"}
+              disabled={saving || (!selected && !manualTitle.trim())}
+              action={() => void register()}
+            />
+          ),
+        }}
+      >
+        <Section header={<Text>IGDBで検索</Text>}>
+          <HStack spacing={8}>
+            <TextField
+              title=""
+              value={term}
+              onChanged={setTerm}
+              prompt="ゲーム名"
+              submitLabel="search"
+              onSubmit={() => void runSearch()}
+            />
+            <Button
+              title={searching ? "検索中…" : "検索"}
+              disabled={searching || !term.trim()}
+              action={() => void runSearch()}
+            />
+          </HStack>
+          {message ? (
+            <Text font={13} foregroundStyle="secondaryLabel">
+              {message}
+            </Text>
+          ) : null}
+          {results.map((c) => (
+            <Button
+              key={c.igdbId}
+              action={() => {
+                setSelected(c)
+                if (c.platforms.length) setPlatform(c.platforms[0])
+              }}
+            >
+              <HStack spacing={12}>
+                {c.coverUrl ? (
+                  <Image
+                    imageUrl={c.coverUrl}
+                    resizable
+                    scaleToFill
+                    frame={{ width: 40, height: 53 }}
+                    clipShape={{ type: "rect", cornerRadius: 6 }}
+                  />
+                ) : (
+                  <RoundedRectangle
+                    fill="systemGray5"
+                    frame={{ width: 40, height: 53 }}
+                    cornerRadius={6}
+                  />
+                )}
+                <VStack alignment="leading" spacing={3}>
+                  <Text fontWeight="semibold" lineLimit={2}>
+                    {c.title}
+                  </Text>
+                  <Text font={12} foregroundStyle="secondaryLabel" lineLimit={1}>
+                    {[c.releaseYear, c.platforms.slice(0, 3).join(" / ")]
+                      .filter(Boolean)
+                      .join(" ・ ")}
+                  </Text>
+                </VStack>
+                <Spacer />
+                {selected && selected.igdbId === c.igdbId ? (
+                  <Image systemName="checkmark.circle.fill" foregroundStyle={ACCENT} />
+                ) : null}
+              </HStack>
+            </Button>
+          ))}
+        </Section>
+
+        <Section
+          header={<Text>手入力で登録</Text>}
+          footer={
+            <Text>
+              検索結果を選んだ場合はそちらが優先されます。同じタイトルでも機種が違えば別ゲームとして登録できます。
+            </Text>
+          }
+        >
+          <TextField
+            title="タイトル"
+            value={manualTitle}
+            onChanged={(v: string) => {
+              setManualTitle(v)
+              if (v.trim()) setSelected(null)
+            }}
+            prompt="ゲーム名"
+          />
+        </Section>
+
+        <Section header={<Text>プラットフォーム</Text>}>
+          <Picker
+            value={platform}
+            onChanged={(v: any) => setPlatform(String(v))}
+            label={<Text>機種</Text>}
+          >
+            {platformOptions.map((p) => (
+              <Text key={p} tag={p}>
+                {p}
+              </Text>
+            ))}
+          </Picker>
+          {platform === "その他" ? (
+            <TextField
+              title="機種名"
+              value={customPlatform}
+              onChanged={setCustomPlatform}
+              prompt="例: Nintendo 3DS"
+            />
+          ) : null}
+        </Section>
+      </Form>
+    </NavigationStack>
+  )
+}
+
+// ---------- stats tab ----------
+
+function StatsTab({ ctx }: { ctx: Ctx }) {
+  const [period, setPeriod] = useState<Period>("week")
+  const stats = computeStats(ctx.data, period, ctx.now)
+  const maxDaily = Math.max(1, ...stats.daily.map((d) => d.sec))
+
+  return (
+    <NavigationStack>
+      <List listStyle="plain" navigationTitle="統計">
+        <Section>
+          <Picker
+            value={period}
+            onChanged={(v: any) => setPeriod(v as Period)}
+            pickerStyle="segmented"
+            label={<Text>期間</Text>}
+          >
+            <Text tag="week">週</Text>
+            <Text tag="month">月</Text>
+            <Text tag="year">年</Text>
+            <Text tag="all">全期間</Text>
+          </Picker>
+          <VStack spacing={4} frame={{ maxWidth: "infinity" }}>
+            <Text font={36} fontWeight="bold">
+              {fmtDuration(stats.totalSec)}
+            </Text>
+            <Text font={13} foregroundStyle="secondaryLabel">
+              合計プレイ時間
+            </Text>
+          </VStack>
+          <HStack spacing={20} frame={{ maxWidth: "infinity" }}>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">{stats.playDays}日</Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                プレイ日数
+              </Text>
+            </VStack>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">{stats.sessionCount}回</Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                セッション
+              </Text>
+            </VStack>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">
+                {fmtDuration(stats.avgSessionSec)}
+              </Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                平均
+              </Text>
+            </VStack>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">
+                {fmtDuration(stats.longestSessionSec)}
+              </Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                最長
+              </Text>
+            </VStack>
+          </HStack>
+        </Section>
+
+        <Section
+          header={
+            <Text>
+              {period === "week"
+                ? "直近7日"
+                : period === "month"
+                  ? "今月の日別"
+                  : "月別"}
+            </Text>
+          }
+        >
+          {stats.daily.some((d) => d.sec > 0) ? (
+            <Chart frame={{ height: 180 }}>
+              <BarChart
+                marks={stats.daily.map((d) => ({
+                  label: d.label,
+                  value: Math.round((d.sec / 3600) * 100) / 100,
+                  foregroundStyle: ACCENT,
+                  cornerRadius: 4,
+                }))}
+              />
+            </Chart>
+          ) : (
+            <Text foregroundStyle="secondaryLabel">
+              この期間の記録はまだありません。
+            </Text>
+          )}
+          <Text font={12} foregroundStyle="secondaryLabel">
+            縦軸は時間（h）です。最大{fmtDuration(maxDaily)}。
+          </Text>
+        </Section>
+
+        <Section header={<Text>ゲーム別ランキング</Text>}>
+          {stats.ranking.length ? (
+            stats.ranking.slice(0, 10).map((r, i) => (
+              <HStack key={r.game.id} spacing={12}>
+                <Text
+                  fontWeight="bold"
+                  foregroundStyle={i < 3 ? ACCENT : "secondaryLabel"}
+                  frame={{ width: 24 }}
+                >
+                  {i + 1}
+                </Text>
+                <CoverImage game={r.game} width={36} height={48} />
+                <VStack alignment="leading" spacing={3}>
+                  <Text fontWeight="semibold" lineLimit={1}>
+                    {r.game.title}
+                  </Text>
+                  <Text font={12} foregroundStyle="secondaryLabel">
+                    {r.game.platform}
+                  </Text>
+                </VStack>
+                <Spacer />
+                <Text fontWeight="semibold">{fmtDuration(r.sec)}</Text>
+              </HStack>
+            ))
+          ) : (
+            <Text foregroundStyle="secondaryLabel">記録がありません。</Text>
+          )}
+        </Section>
+
+        <Section header={<Text>機種別</Text>}>
+          {stats.platforms.length ? (
+            stats.platforms.map((p) => (
+              <VStack key={p.platform} alignment="leading" spacing={5}>
+                <HStack>
+                  <Text fontWeight="semibold">{p.platform}</Text>
+                  <Spacer />
+                  <Text foregroundStyle="secondaryLabel">
+                    {fmtDuration(p.sec)}（{Math.round(p.ratio * 100)}%）
+                  </Text>
+                </HStack>
+                <RoundedRectangle
+                  fill={ACCENT}
+                  frame={{
+                    width: Math.max(4, p.ratio * 260),
+                    height: 8,
+                  }}
+                  cornerRadius={4}
+                />
+              </VStack>
+            ))
+          ) : (
+            <Text foregroundStyle="secondaryLabel">記録がありません。</Text>
+          )}
+        </Section>
+      </List>
+    </NavigationStack>
+  )
+}
+
+// ---------- settings tab ----------
+
+function SettingsTab({ ctx }: { ctx: Ctx }) {
+  const initial = getCredentials()
+  const [clientId, setClientId] = useState(initial.clientId)
+  const [clientSecret, setClientSecret] = useState(initial.clientSecret)
+  const [status, setStatus] = useState("")
+  const [busy, setBusy] = useState(false)
+
+  async function exportBackup() {
+    if (busy) return
+    setBusy(true)
+    try {
+      const text = JSON.stringify(makeBackup(ctx.data), null, 2)
+      const stamp = new Date()
+      const name = `playlog-backup-${stamp.getFullYear()}${String(
+        stamp.getMonth() + 1
+      ).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}.json`
+      const result: string[] = await DocumentPicker.exportFiles({
+        files: [{ data: Data.fromString(text), name }],
+      })
+      setStatus(
+        result && result.length
+          ? "バックアップを書き出しました。"
+          : "書き出しをキャンセルしました。"
+      )
+    } catch (e) {
+      setStatus(`書き出しに失敗しました: ${String(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function shareBackup() {
+    if (busy) return
+    setBusy(true)
+    try {
+      const text = JSON.stringify(makeBackup(ctx.data), null, 2)
+      await ShareSheet.present([text])
+    } catch (e) {
+      setStatus(`共有に失敗しました: ${String(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function copyBackup() {
+    try {
+      await Pasteboard.setString(
+        JSON.stringify(makeBackup(ctx.data), null, 2)
+      )
+      setStatus("バックアップJSONをコピーしました。")
+    } catch (e) {
+      setStatus(`コピーに失敗しました: ${String(e)}`)
+    }
+  }
+
+  async function importBackup() {
+    if (busy) return
+    setBusy(true)
+    try {
+      const paths: string[] = await DocumentPicker.pickFiles({
+        types: ["public.json", "public.plain-text"],
+        allowsMultipleSelection: false,
+      })
+      if (!paths || !paths.length) return
+      const text = await FileManager.readAsString(paths[0])
+      const restored = parseBackup(text)
+      const ok = await Dialog.confirm({
+        title: "復元しますか？",
+        message: `ゲーム${restored.games.length}本、セッション${restored.sessions.length}件、投稿${restored.posts.length}件で現在のデータを置き換えます。計測中のタイマーは終了します。`,
+        cancelLabel: "キャンセル",
+        confirmLabel: "復元する",
+      })
+      if (!ok) return
+      for (const g of restored.games) {
+        const path = coverPath(g)
+        let exists = false
+        if (path) {
+          try {
+            exists = await FileManager.exists(path)
+          } catch (e) {}
+        }
+        if (!exists) {
+          g.coverFile = await downloadCover(g.coverUrl, g.id)
+        }
+      }
+      ctx.update(restored)
+      setStatus("バックアップを復元しました。")
+    } catch (e) {
+      setStatus(
+        `復元に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <NavigationStack>
+      <List listStyle="plain" navigationTitle="設定">
+        <Section
+          header={<Text>IGDB連携</Text>}
+          footer={
+            <Text>
+              Twitch Developer Consoleで登録したアプリのClient IDとClient
+              Secretを入力してください。どちらもこのiPhoneのKeychainにだけ保存され、バックアップには含まれません。
+            </Text>
+          }
+        >
+          <TextField
+            title="Client ID"
+            value={clientId}
+            onChanged={setClientId}
+            prompt="Client ID"
+          />
+          <SecureField
+            title="Client Secret"
+            value={clientSecret}
+            onChanged={setClientSecret}
+            prompt="Client Secret"
+          />
+          <Button
+            title="認証情報を保存"
+            disabled={!clientId.trim() || !clientSecret.trim()}
+            action={() => {
+              saveCredentials(clientId, clientSecret)
+              setStatus("認証情報を保存しました。ゲーム追加から検索できます。")
+            }}
+          />
+          <Button
+            title="認証情報を削除"
+            role="destructive"
+            action={() => {
+              clearCredentials()
+              setClientId("")
+              setClientSecret("")
+              setStatus("認証情報を削除しました。")
+            }}
+          />
+        </Section>
+
+        <Section
+          header={<Text>バックアップ</Text>}
+          footer={
+            <Text>
+              ゲーム・セッション・投稿をJSONで書き出します。認証情報と計測中のタイマーは含まれません。データはこのiPhone内の
+              Documents/PlayLog に保存されています。
+            </Text>
+          }
+        >
+          <Button
+            title="ファイルに書き出す"
+            systemImage="square.and.arrow.up"
+            disabled={busy}
+            action={() => void exportBackup()}
+          />
+          <Button
+            title="共有シートで送る"
+            systemImage="square.and.arrow.up.on.square"
+            disabled={busy}
+            action={() => void shareBackup()}
+          />
+          <Button
+            title="JSONをコピー"
+            systemImage="doc.on.doc"
+            action={() => void copyBackup()}
+          />
+          <Button
+            title="バックアップから復元"
+            systemImage="square.and.arrow.down"
+            disabled={busy}
+            action={() => void importBackup()}
+          />
+          {status ? (
+            <Text font={13} foregroundStyle="secondaryLabel">
+              {status}
+            </Text>
+          ) : null}
+        </Section>
+
+        <Section header={<Text>PlayLogについて</Text>}>
+          <LabeledContent title="バージョン">
+            <Text>0.1.0</Text>
+          </LabeledContent>
+          <LabeledContent title="登録ゲーム">
+            <Text>{ctx.data.games.length}本</Text>
+          </LabeledContent>
+          <LabeledContent title="セッション">
+            <Text>{ctx.data.sessions.length}件</Text>
+          </LabeledContent>
+          <LabeledContent title="投稿">
+            <Text>{ctx.data.posts.length}件</Text>
+          </LabeledContent>
+        </Section>
+      </List>
+    </NavigationStack>
+  )
+}
+
+async function run() {
+  await Navigation.present(<App />)
+  Script.exit()
+}
+
+run()

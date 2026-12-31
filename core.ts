@@ -1,0 +1,378 @@
+// PlayLog core: data model, local storage, formatting, statistics.
+// All user data lives on-device in Documents/PlayLog/:
+//   playlog.json   games / sessions / posts / active timer
+//   covers/*.jpg   downloaded cover images (offline display)
+// IGDB credentials are NOT stored here; see igdb.ts (Keychain).
+
+import { Path } from "scripting"
+
+declare const FileManager: any
+
+export type Game = {
+  id: string
+  title: string
+  originalTitle?: string
+  platform: string
+  igdbId?: number
+  coverFile?: string // file name under covers/
+  coverUrl?: string // remote URL kept for re-download / backup restore
+  createdAt: number
+}
+
+export type Session = {
+  id: string
+  gameId: string
+  startedAt: number // epoch ms
+  endedAt?: number
+  durationSec: number
+  source: "timer" | "manual"
+}
+
+export type Post = {
+  id: string
+  gameId: string
+  sessionId?: string
+  text: string
+  createdAt: number
+  elapsedSec?: number // elapsed play time within the session when posted
+}
+
+// A running/paused timer. Persisted so closing the app keeps it going:
+// elapsed is always recomputed from timestamps.
+export type ActiveTimer = {
+  id: string // becomes the Session id on finish, so posts stay attached
+  gameId: string
+  startedAt: number
+  accumulatedSec: number // completed running segments
+  runningSince: number | null // epoch ms when the current segment started; null = paused
+}
+
+export type PlayLogData = {
+  games: Game[]
+  sessions: Session[]
+  posts: Post[]
+  active: ActiveTimer | null
+}
+
+export const PLATFORM_PRESETS = [
+  "Nintendo Switch 2",
+  "Nintendo Switch",
+  "PlayStation 5",
+  "PlayStation 4",
+  "Xbox Series X|S",
+  "Xbox One",
+  "PC (Steam)",
+  "PC",
+  "iOS",
+  "Android",
+  "その他",
+]
+
+export function uid(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export function dataDir(): string {
+  return Path.join(FileManager.documentsDirectory, "PlayLog")
+}
+export function coversDir(): string {
+  return Path.join(dataDir(), "covers")
+}
+export function dataFile(): string {
+  return Path.join(dataDir(), "playlog.json")
+}
+export function coverPath(game: Game): string | null {
+  return game.coverFile ? Path.join(coversDir(), game.coverFile) : null
+}
+
+export function emptyData(): PlayLogData {
+  return { games: [], sessions: [], posts: [], active: null }
+}
+
+function sanitize(raw: any): PlayLogData {
+  const data = emptyData()
+  if (!raw || typeof raw !== "object") return data
+  if (Array.isArray(raw.games)) {
+    data.games = raw.games.filter(
+      (g: any) => g && g.id && g.title && g.platform
+    )
+  }
+  if (Array.isArray(raw.sessions)) {
+    data.sessions = raw.sessions.filter(
+      (s: any) =>
+        s && s.id && s.gameId && typeof s.durationSec === "number"
+    )
+  }
+  if (Array.isArray(raw.posts)) {
+    data.posts = raw.posts.filter(
+      (p: any) => p && p.id && p.gameId && typeof p.text === "string"
+    )
+  }
+  if (raw.active && raw.active.id && raw.active.gameId) {
+    data.active = raw.active
+  }
+  return data
+}
+
+export async function loadData(): Promise<PlayLogData> {
+  try {
+    const raw = await FileManager.readAsString(dataFile())
+    return sanitize(JSON.parse(raw))
+  } catch (e) {
+    return emptyData()
+  }
+}
+
+export async function saveData(data: PlayLogData): Promise<void> {
+  await FileManager.createDirectory(coversDir(), true)
+  await FileManager.writeAsString(dataFile(), JSON.stringify(data, null, 2))
+}
+
+// ---------- timer math ----------
+
+export function activeElapsedSec(active: ActiveTimer, now: number): number {
+  const running =
+    active.runningSince != null
+      ? Math.max(0, (now - active.runningSince) / 1000)
+      : 0
+  return active.accumulatedSec + running
+}
+
+export function isPaused(active: ActiveTimer): boolean {
+  return active.runningSince == null
+}
+
+// ---------- formatting ----------
+
+export function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = s % 60
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m)
+  return `${h > 0 ? `${h}:` : ""}${mm}:${String(ss).padStart(2, "0")}`
+}
+
+export function fmtDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec))
+  if (s < 60) return `${s}秒`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}分`
+  const h = Math.floor(m / 60)
+  const rm = m % 60
+  return rm ? `${h}時間${rm}分` : `${h}時間`
+}
+
+export function fmtDate(ts: number): string {
+  const d = new Date(ts)
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+}
+
+export function fmtTime(ts: number): string {
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, "0")}:${String(
+    d.getMinutes()
+  ).padStart(2, "0")}`
+}
+
+export function fmtDateTime(ts: number): string {
+  const d = new Date(ts)
+  const today = new Date()
+  const sameDay =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate()
+  return sameDay ? `今日 ${fmtTime(ts)}` : `${fmtDate(ts)} ${fmtTime(ts)}`
+}
+
+// ---------- aggregation ----------
+
+export function gameTotalSec(data: PlayLogData, gameId: string): number {
+  let total = data.sessions
+    .filter((s) => s.gameId === gameId)
+    .reduce((a, s) => a + s.durationSec, 0)
+  if (data.active && data.active.gameId === gameId) {
+    total += activeElapsedSec(data.active, Date.now())
+  }
+  return total
+}
+
+export function gameLastPlayedAt(
+  data: PlayLogData,
+  gameId: string
+): number | null {
+  if (data.active && data.active.gameId === gameId) return Date.now()
+  const list = data.sessions.filter((s) => s.gameId === gameId)
+  if (!list.length) return null
+  return Math.max(...list.map((s) => s.startedAt))
+}
+
+export type Period = "week" | "month" | "year" | "all"
+
+export function periodRange(
+  period: Period,
+  now: number
+): { from: number; to: number } {
+  const d = new Date(now)
+  if (period === "week") {
+    // Monday-start week
+    const day = (d.getDay() + 6) % 7
+    const from = new Date(d.getFullYear(), d.getMonth(), d.getDate() - day)
+    return { from: from.getTime(), to: now }
+  }
+  if (period === "month") {
+    return {
+      from: new Date(d.getFullYear(), d.getMonth(), 1).getTime(),
+      to: now,
+    }
+  }
+  if (period === "year") {
+    return { from: new Date(d.getFullYear(), 0, 1).getTime(), to: now }
+  }
+  return { from: 0, to: now }
+}
+
+export type Stats = {
+  totalSec: number
+  playDays: number
+  sessionCount: number
+  avgSessionSec: number
+  longestSessionSec: number
+  daily: { label: string; sec: number }[]
+  ranking: { game: Game; sec: number }[]
+  platforms: { platform: string; sec: number; ratio: number }[]
+}
+
+export function computeStats(
+  data: PlayLogData,
+  period: Period,
+  now: number
+): Stats {
+  const { from, to } = periodRange(period, now)
+  const sessions = data.sessions.filter(
+    (s) => s.startedAt >= from && s.startedAt <= to
+  )
+  const totalSec = sessions.reduce((a, s) => a + s.durationSec, 0)
+  const days = new Set(
+    sessions.map((s) => {
+      const d = new Date(s.startedAt)
+      return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+    })
+  )
+
+  // Daily buckets: last 7 days for week, days of month so far for month,
+  // months for year/all (all = last 12 months).
+  const daily: { label: string; sec: number }[] = []
+  const bucket = (key: (d: Date) => string, labels: { key: string; label: string }[]) => {
+    const map = new Map<string, number>()
+    for (const s of sessions) {
+      const k = key(new Date(s.startedAt))
+      map.set(k, (map.get(k) || 0) + s.durationSec)
+    }
+    for (const { key: k, label } of labels) {
+      daily.push({ label, sec: map.get(k) || 0 })
+    }
+  }
+  const dayKey = (d: Date) =>
+    `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  if (period === "week") {
+    const labels = []
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now - i * 86400000)
+      labels.push({
+        key: dayKey(d),
+        label: `${d.getMonth() + 1}/${d.getDate()}`,
+      })
+    }
+    bucket(dayKey, labels)
+  } else if (period === "month") {
+    const d0 = new Date(now)
+    const labels = []
+    for (let day = 1; day <= d0.getDate(); day++) {
+      const d = new Date(d0.getFullYear(), d0.getMonth(), day)
+      labels.push({ key: dayKey(d), label: `${day}` })
+    }
+    bucket(dayKey, labels)
+  } else {
+    const monthKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}`
+    const labels = []
+    const d0 = new Date(now)
+    const count = period === "year" ? d0.getMonth() + 1 : 12
+    for (let i = count - 1; i >= 0; i--) {
+      const d = new Date(d0.getFullYear(), d0.getMonth() - i, 1)
+      labels.push({
+        key: monthKey(d),
+        label: `${d.getMonth() + 1}月`,
+      })
+    }
+    bucket(monthKey, labels)
+  }
+
+  const byGame = new Map<string, number>()
+  const byPlatform = new Map<string, number>()
+  const gameById = new Map(data.games.map((g) => [g.id, g]))
+  for (const s of sessions) {
+    byGame.set(s.gameId, (byGame.get(s.gameId) || 0) + s.durationSec)
+    const g = gameById.get(s.gameId)
+    if (g) {
+      byPlatform.set(g.platform, (byPlatform.get(g.platform) || 0) + s.durationSec)
+    }
+  }
+  const ranking = Array.from(byGame.entries())
+    .map(([gameId, sec]) => ({ game: gameById.get(gameId)!, sec }))
+    .filter((r) => r.game)
+    .sort((a, b) => b.sec - a.sec)
+  const platforms = Array.from(byPlatform.entries())
+    .map(([platform, sec]) => ({
+      platform,
+      sec,
+      ratio: totalSec > 0 ? sec / totalSec : 0,
+    }))
+    .sort((a, b) => b.sec - a.sec)
+
+  return {
+    totalSec,
+    playDays: days.size,
+    sessionCount: sessions.length,
+    avgSessionSec: sessions.length ? totalSec / sessions.length : 0,
+    longestSessionSec: sessions.length
+      ? Math.max(...sessions.map((s) => s.durationSec))
+      : 0,
+    daily,
+    ranking,
+    platforms,
+  }
+}
+
+// ---------- backup ----------
+
+export type Backup = {
+  app: "PlayLog"
+  version: 1
+  exportedAt: number
+  games: Game[]
+  sessions: Session[]
+  posts: Post[]
+}
+
+// Credentials and the running timer are intentionally excluded.
+export function makeBackup(data: PlayLogData): Backup {
+  return {
+    app: "PlayLog",
+    version: 1,
+    exportedAt: Date.now(),
+    games: data.games,
+    sessions: data.sessions,
+    posts: data.posts,
+  }
+}
+
+export function parseBackup(text: string): PlayLogData {
+  const raw = JSON.parse(text)
+  if (!raw || raw.app !== "PlayLog" || !Array.isArray(raw.games)) {
+    throw new Error("PlayLogのバックアップファイルではありません")
+  }
+  const data = sanitize(raw)
+  data.active = null
+  return data
+}
