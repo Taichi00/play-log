@@ -949,27 +949,22 @@ function PlayingSheet({
         navigationBarTitleDisplayMode="inline"
         presentationDetents={["medium", "large"]}
         presentationDragIndicator="visible"
-        toolbar={
-          <Toolbar>
-            <ToolbarItem placement="topBarLeading">
-              <Button
-                title=""
-                systemImage="xmark"
-                foregroundStyle="secondaryLabel"
-                action={() => setConfirmingDiscard(true)}
-              />
-            </ToolbarItem>
-            <ToolbarItem placement="topBarTrailing">
-              <Button
-                title=""
-                systemImage="checkmark"
-                fontWeight="semibold"
-                foregroundStyle={ACCENT}
-                action={ctx.finishTimer}
-              />
-            </ToolbarItem>
-          </Toolbar>
-        }
+        toolbar={{
+          cancellationAction: (
+            <Button
+              title=""
+              systemImage="xmark"
+              action={() => setConfirmingDiscard(true)}
+            />
+          ),
+          confirmationAction: (
+            <Button
+              title=""
+              systemImage="checkmark"
+              action={ctx.finishTimer}
+            />
+          ),
+        }}
         confirmationDialog={{
           isPresented: confirmingDiscard,
           onChanged: setConfirmingDiscard,
