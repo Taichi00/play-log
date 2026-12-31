@@ -18,6 +18,7 @@ import {
   LabeledContent,
   List,
   Navigation,
+  NamespaceReader,
   NavigationLink,
   NavigationStack,
   Picker,
@@ -886,6 +887,14 @@ function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 // ---------- games tab ----------
 
 function GamesTab({ ctx }: { ctx: Ctx }) {
+  return (
+    <NamespaceReader>
+      {(namespace: any) => <GamesList ctx={ctx} namespace={namespace} />}
+    </NamespaceReader>
+  )
+}
+
+function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
   const { data } = ctx
   const [showAdd, setShowAdd] = useState(false)
   const [query, setQuery] = useState("")
@@ -934,10 +943,18 @@ function GamesTab({ ctx }: { ctx: Ctx }) {
           games.map((game) => (
             <NavigationLink
               key={game.id}
-              destination={<GameDetail ctx={ctx} gameId={game.id} />}
+              destination={
+                <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
+              }
             >
               <HStack spacing={12}>
-                <CoverImage game={game} width={44} height={58} />
+                <ZStack
+                  matchedTransitionSource={
+                    namespace ? { id: game.id, namespace } : undefined
+                  }
+                >
+                  <CoverImage game={game} width={44} height={58} />
+                </ZStack>
                 <VStack alignment="leading" spacing={4}>
                   <Text fontWeight="semibold" lineLimit={2}>
                     {game.title}
@@ -970,7 +987,15 @@ function GamesTab({ ctx }: { ctx: Ctx }) {
   )
 }
 
-function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
+function GameDetail({
+  ctx,
+  gameId,
+  namespace,
+}: {
+  ctx: Ctx
+  gameId: string
+  namespace?: any
+}) {
   const { data } = ctx
   const game = data.games.find((g) => g.id === gameId)
   const [editingSession, setEditingSession] = useState<Session | null>(null)
@@ -1035,7 +1060,13 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
   const secondaryFg = theme ? theme.fg : ACCENT
 
   return (
-    <ZStack>
+    <ZStack
+      navigationTransition={
+        namespace
+          ? { type: "zoom", namespace, sourceID: gameId }
+          : undefined
+      }
+    >
       <Rectangle
         fill="systemBackground"
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
@@ -1125,21 +1156,27 @@ function GameDetail({ ctx, gameId }: { ctx: Ctx; gameId: string }) {
           listRowSeparator="hidden"
           listRowBackground={<Rectangle fill="clear" />}
         >
-          <CoverImage
-            game={game}
-            width={200}
-            height={266}
-            cornerRadius={12}
-            shadow
-          />
+          <ZStack>
+            <CoverImage
+              game={game}
+              width={200}
+              height={266}
+              cornerRadius={12}
+              shadow
+            />
+            <RoundedRectangle
+              fill="clear"
+              stroke={{
+                shapeStyle: "rgba(255,255,255,0.35)",
+                strokeStyle: { lineWidth: 1 },
+              }}
+              frame={{ width: 200, height: 266 }}
+              cornerRadius={12}
+            />
+          </ZStack>
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
-          {game.originalTitle ? (
-            <Text font={13} foregroundStyle={fg2}>
-              {game.originalTitle}
-            </Text>
-          ) : null}
           <PlatformBadge platform={game.platform} />
           <HStack spacing={24}>
             <VStack spacing={2}>
