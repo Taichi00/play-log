@@ -170,6 +170,7 @@ function PillButton({
   bg,
   fg,
   compact = false,
+  minWidth,
 }: {
   title: string
   systemImage?: string
@@ -177,11 +178,13 @@ function PillButton({
   bg: string
   fg: string
   compact?: boolean
+  minWidth?: number
 }) {
   return (
     <Button buttonStyle="plain" action={action}>
       <HStack
         spacing={6}
+        frame={minWidth ? { minWidth } : undefined}
         padding={
           compact
             ? { horizontal: 16, vertical: 8 }
@@ -924,7 +927,7 @@ function EditPostSheet({
   )
 }
 
-// ---------- playing detail sheet (50% bottom sheet from mini player) ----------
+// ---------- playing detail sheet (30% bottom sheet from mini player) ----------
 
 // ズーム遷移中の一瞬のレイアウト崩れを隠すため、本体は遷移が落ち着いてから
 // フェードインさせる。遅延/フェード時間はここで調整する。
@@ -971,7 +974,7 @@ function PlayingSheet({
         listStyle="plain"
         navigationTitle={paused ? "一時停止中" : "プレイ中"}
         navigationBarTitleDisplayMode="inline"
-        presentationDetents={["medium", "large"]}
+        presentationDetents={[0.3]}
         presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: (
@@ -1007,9 +1010,9 @@ function PlayingSheet({
       >
         <Section>
           <VStack
-            spacing={16}
+            spacing={12}
             frame={{ maxWidth: "infinity" }}
-            padding={{ top: 12, bottom: 12 }}
+            padding={{ top: 8, bottom: 10 }}
             listRowSeparator="hidden"
             opacity={contentOpacity}
             animation={{
@@ -1019,23 +1022,43 @@ function PlayingSheet({
               value: contentOpacity,
             }}
           >
-            <HStack spacing={16}>
+            <HStack spacing={14}>
               {game ? (
-                <CoverImage game={game} width={84} height={112} cornerRadius={10} />
+                <CoverImage game={game} width={78} height={104} cornerRadius={10} />
               ) : null}
-              <VStack alignment="leading" spacing={6}>
-                <Text font={20} fontWeight="bold" lineLimit={2}>
+              {/* 右カラムは幅固定: タイマーの桁数やタイトル長で
+                  カバーやピルの位置が跳ねないようにする */}
+              <VStack
+                alignment="leading"
+                spacing={4}
+                frame={{ width: 230, alignment: "leading" }}
+              >
+                {/* タイトルは2行分の高さを常時確保(短くても同じ高さ、
+                    長すぎる場合は末尾省略) */}
+                <Text
+                  font={17}
+                  fontWeight="bold"
+                  lineLimit={2}
+                  frame={{ height: 44, alignment: "topLeading" }}
+                >
                   {game ? game.title : ""}
                 </Text>
-                {game ? <PlatformBadge platform={game.platform} /> : null}
-                <Text font={36} fontWeight="semibold" monospaced>
-                  {fmtClock(activeElapsedSec(active, ctx.now))}
-                </Text>
-                {paused ? (
-                  <Text font={13} foregroundStyle="systemOrange">
+                {/* 一時停止中は透明テキストで常時スペース確保し、
+                    出入りで高さが変わらないようにする */}
+                <HStack spacing={8} frame={{ height: 20, alignment: "leading" }}>
+                  {game ? <PlatformBadge platform={game.platform} /> : null}
+                  <Text
+                    font={12}
+                    fontWeight="semibold"
+                    foregroundStyle="systemOrange"
+                    opacity={paused ? 1 : 0}
+                  >
                     一時停止中
                   </Text>
-                ) : null}
+                </HStack>
+                <Text font={34} fontWeight="semibold" monospaced>
+                  {fmtClock(activeElapsedSec(active, ctx.now))}
+                </Text>
               </VStack>
             </HStack>
             {paused ? (
@@ -1045,6 +1068,7 @@ function PlayingSheet({
                 action={ctx.resumeTimer}
                 bg="rgba(120,120,128,0.16)"
                 fg="label"
+                minWidth={150}
               />
             ) : (
               <PillButton
@@ -1053,6 +1077,7 @@ function PlayingSheet({
                 action={ctx.pauseTimer}
                 bg="rgba(120,120,128,0.16)"
                 fg="label"
+                minWidth={150}
               />
             )}
           </VStack>
