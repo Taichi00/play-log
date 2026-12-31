@@ -12,7 +12,6 @@ import {
   Button,
   Chart,
   Form,
-  GeometryReader,
   Group,
   HStack,
   Image,
@@ -919,8 +918,6 @@ function EditPostSheet({
 }
 
 // ---------- playing detail sheet (50% bottom sheet from mini player) ----------
-// ぼかしたカバーを全面に敷いた没入型デザイン（KaraokeRecorderの
-// PlayerView方式）。カバーがないゲームは暗い単色背景にフォールバック。
 
 function PlayingSheet({
   ctx,
@@ -937,31 +934,24 @@ function PlayingSheet({
   if (!active) return <Text> </Text>
   const game = data.games.find((g) => g.id === active.gameId)
   const paused = isPaused(active)
-  const coverFile = game ? coverPath(game) : null
-  const coverUrl = game ? game.coverUrl : undefined
-  const hasCover = !!(coverFile || coverUrl)
 
   return (
     <NavigationStack
-      preferredColorScheme="dark"
       navigationTransition={
         namespace
           ? { type: "zoom", namespace, sourceID: "playing" }
           : undefined
       }
     >
-      <GeometryReader
+      <List
+        listStyle="plain"
         navigationTitle={paused ? "一時停止中" : "プレイ中"}
         navigationBarTitleDisplayMode="inline"
         presentationDetents={["medium", "large"]}
         presentationDragIndicator="visible"
-        toolbarColorScheme={{
-          colorScheme: "dark",
-          bars: ["navigationBar"],
-        }}
         toolbar={{
           cancellationAction: (
-            <Button title="閉じる" foregroundStyle="white" action={onClose} />
+            <Button title="閉じる" action={onClose} />
           ),
         }}
         confirmationDialog={{
@@ -980,160 +970,69 @@ function PlayingSheet({
           ),
         }}
       >
-        {(proxy: any) => (
-          <ZStack>
-            {/* 背景: 暗い下地＋ぼかしカバー＋暗めオーバーレイ。
-                ぼかしの縁が透けないよう一回り大きく敷き、ナビバーの
-                下まで届かせる */}
-            <Rectangle
-              fill="#141416"
-              frame={{
-                width: proxy.size.width + 96,
-                height: proxy.size.height + 240,
-              }}
-            />
-            {coverFile ? (
-              <Image
-                filePath={coverFile}
-                resizable
-                scaleToFill
-                frame={{
-                  width: proxy.size.width + 96,
-                  height: proxy.size.height + 240,
-                }}
-                blur={40}
-                opacity={0.95}
-              />
-            ) : coverUrl ? (
-              <Image
-                imageUrl={coverUrl}
-                resizable
-                scaleToFill
-                frame={{
-                  width: proxy.size.width + 96,
-                  height: proxy.size.height + 240,
-                }}
-                blur={40}
-                opacity={0.95}
-              />
-            ) : null}
-            <Rectangle
-              fill="black"
-              opacity={0.38}
-              frame={{
-                width: proxy.size.width + 96,
-                height: proxy.size.height + 240,
-              }}
-            />
-            <VStack
-              spacing={10}
-              padding={{ horizontal: 24, top: 8, bottom: 16 }}
-              frame={{
-                width: proxy.size.width,
-                height: proxy.size.height,
-              }}
-            >
-              <Spacer />
-              <ZStack>
-                {hasCover && game ? (
-                  <CoverImage
-                    key={game.coverUrl || "cover"}
-                    game={game}
-                    width={120}
-                    height={160}
-                    cornerRadius={12}
-                    shadow
-                  />
-                ) : (
-                  <ZStack>
-                    <RoundedRectangle
-                      fill="rgba(255,255,255,0.12)"
-                      frame={{ width: 120, height: 160 }}
-                      cornerRadius={12}
-                    />
-                    <Image
-                      systemName="gamecontroller.fill"
-                      font={44}
-                      foregroundStyle="rgba(255,255,255,0.4)"
-                    />
-                  </ZStack>
-                )}
-                <RoundedRectangle
-                  fill="clear"
-                  stroke={{
-                    shapeStyle: "rgba(255,255,255,0.35)",
-                    strokeStyle: { lineWidth: 1 },
-                  }}
-                  frame={{ width: 120, height: 160 }}
-                  cornerRadius={12}
-                />
-              </ZStack>
-              <Text
-                font={20}
-                fontWeight="bold"
-                foregroundStyle="white"
-                lineLimit={2}
-                multilineTextAlignment="center"
-              >
-                {game ? game.title : ""}
-              </Text>
-              {game ? <PlatformBadge platform={game.platform} /> : null}
-              <Text
-                font={42}
-                fontWeight="semibold"
-                monospaced
-                foregroundStyle={paused ? "rgba(255,255,255,0.55)" : "white"}
-              >
-                {fmtClock(activeElapsedSec(active, ctx.now))}
-              </Text>
-              <Text
-                font={13}
-                fontWeight="semibold"
-                foregroundStyle={
-                  paused ? "systemOrange" : "rgba(255,255,255,0.7)"
-                }
-              >
-                {paused ? "一時停止中" : "プレイ中"}
-              </Text>
-              <HStack spacing={12} padding={{ top: 4 }}>
+        <Section>
+          <VStack
+            spacing={16}
+            frame={{ maxWidth: "infinity" }}
+            padding={{ top: 12, bottom: 12 }}
+            listRowSeparator="hidden"
+          >
+            <HStack spacing={16}>
+              {game ? (
+                <CoverImage game={game} width={84} height={112} cornerRadius={10} />
+              ) : null}
+              <VStack alignment="leading" spacing={6}>
+                <Text font={20} fontWeight="bold" lineLimit={2}>
+                  {game ? game.title : ""}
+                </Text>
+                {game ? <PlatformBadge platform={game.platform} /> : null}
+                <Text font={36} fontWeight="semibold" monospaced>
+                  {fmtClock(activeElapsedSec(active, ctx.now))}
+                </Text>
                 {paused ? (
-                  <PillButton
-                    title="再開"
-                    systemImage="play.fill"
-                    action={ctx.resumeTimer}
-                    bg="rgba(255,255,255,0.22)"
-                    fg="#ffffff"
-                  />
-                ) : (
-                  <PillButton
-                    title="一時停止"
-                    systemImage="pause.fill"
-                    action={ctx.pauseTimer}
-                    bg="rgba(255,255,255,0.22)"
-                    fg="#ffffff"
-                  />
-                )}
+                  <Text font={13} foregroundStyle="systemOrange">
+                    一時停止中
+                  </Text>
+                ) : null}
+              </VStack>
+            </HStack>
+            <HStack spacing={12}>
+              {paused ? (
                 <PillButton
-                  title="終了して保存"
-                  systemImage="stop.fill"
-                  action={ctx.finishTimer}
-                  bg="#ffffff"
-                  fg="#000000"
+                  title="再開"
+                  systemImage="play.fill"
+                  action={ctx.resumeTimer}
+                  bg="rgba(120,120,128,0.16)"
+                  fg="label"
                 />
-              </HStack>
+              ) : (
+                <PillButton
+                  title="一時停止"
+                  systemImage="pause.fill"
+                  action={ctx.pauseTimer}
+                  bg="rgba(120,120,128,0.16)"
+                  fg="label"
+                />
+              )}
               <PillButton
-                title="記録を破棄"
-                systemImage="trash"
-                action={() => setConfirmingDiscard(true)}
-                bg="rgba(255,69,58,0.25)"
-                fg="#ff8a80"
-                compact
+                title="終了して保存"
+                systemImage="stop.fill"
+                action={ctx.finishTimer}
+                bg={ACCENT}
+                fg="#ffffff"
               />
-              <Spacer />
-            </VStack>
-          </ZStack>
-        )}
-      </GeometryReader>
+            </HStack>
+            <PillButton
+              title="記録を破棄"
+              systemImage="trash"
+              action={() => setConfirmingDiscard(true)}
+              bg="rgba(255,59,48,0.12)"
+              fg="#ff453a"
+              compact
+            />
+          </VStack>
+        </Section>
+      </List>
     </NavigationStack>
   )
 }
