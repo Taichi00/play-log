@@ -112,6 +112,42 @@ export function coverPath(game: Game): string | null {
   return game.coverFile ? Path.join(coversDir(), game.coverFile) : null
 }
 
+// Live Activity UI cannot read the app Documents directory; images must
+// live in the shared App Group container (official Scripting docs). Copy
+// the game's cover there and hand the path to the activity state. The
+// file name includes a hash of the cover reference so changing the cover
+// produces a new path (no stale image cache). Returns null when the game
+// has no local cover file; the activity then shows the fallback icon.
+export async function prepareLiveActivityCover(
+  game: Game
+): Promise<string | null> {
+  const src = coverPath(game)
+  if (!src) return null
+  try {
+    if (!(await FileManager.exists(src))) return null
+    const ref = `${game.coverFile}|${game.coverUrl ?? ""}`
+    let hash = 0
+    for (let i = 0; i < ref.length; i++) {
+      hash = (hash * 31 + ref.charCodeAt(i)) >>> 0
+    }
+    const dir = Path.join(
+      FileManager.appGroupDocumentsDirectory,
+      "PlayLog"
+    )
+    const dest = Path.join(
+      dir,
+      `live-cover-${game.id}-${hash.toString(36)}.jpg`
+    )
+    if (!(await FileManager.exists(dest))) {
+      await FileManager.createDirectory(dir, true)
+      await FileManager.copyFile(src, dest)
+    }
+    return dest
+  } catch (e) {
+    return null
+  }
+}
+
 export function emptyData(): PlayLogData {
   return { games: [], sessions: [], posts: [], active: null }
 }

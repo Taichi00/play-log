@@ -72,6 +72,7 @@ import {
   isPaused,
   loadData,
   makeBackup,
+  prepareLiveActivityCover,
   parseBackup,
   saveData,
   sortGames,
@@ -375,7 +376,10 @@ function App() {
     })
   }
 
-  function playState(d: PlayLogData): PlayState | null {
+  function playState(
+    d: PlayLogData,
+    coverPath: string | null = null
+  ): PlayState | null {
     if (!d.active) return null
     const game = d.games.find((g) => g.id === d.active!.gameId)
     if (!game) return null
@@ -388,11 +392,22 @@ function App() {
       elapsedText: fmtClock(elapsed),
       fromMs,
       toMs: fromMs + 7 * 24 * 3600 * 1000,
+      coverPath,
     }
   }
 
   async function syncLiveActivity(d: PlayLogData, startIfNeeded = false) {
-    const state = playState(d)
+    // Copy the cover into the App Group container first; the Live
+    // Activity UI cannot read app Documents. Every start/update path
+    // (start, pause, resume, app relaunch) goes through here, so the
+    // cover reference is always fresh, including after a cover change.
+    const activeGame = d.active
+      ? d.games.find((g) => g.id === d.active!.gameId)
+      : undefined
+    const cover = activeGame
+      ? await prepareLiveActivityCover(activeGame)
+      : null
+    const state = playState(d, cover)
     try {
       if (!state) {
         if (activityRef.current) {
@@ -404,6 +419,7 @@ function App() {
               elapsedText: "0:00",
               fromMs: Date.now(),
               toMs: Date.now(),
+              coverPath: null,
             },
             { dismissTimeInterval: 0 }
           )
@@ -3332,7 +3348,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.6.1</Text>
+            <Text>0.6.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

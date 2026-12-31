@@ -27,6 +27,41 @@ export type PlayState = {
   elapsedText: string
   fromMs: number
   toMs: number
+  // Cover image inside the App Group container (Live Activity UI cannot
+  // read app Documents). Null/absent = fallback gamecontroller icon.
+  coverPath?: string | null
+}
+
+function CoverThumb({
+  state,
+  width,
+  height,
+  cornerRadius,
+}: {
+  state: PlayState
+  width: number
+  height: number
+  cornerRadius: number
+}) {
+  if (state.coverPath) {
+    return (
+      <Image
+        filePath={state.coverPath}
+        resizable
+        scaleToFill
+        frame={{ width, height }}
+        clipShape={{ type: "rect", cornerRadius }}
+      />
+    )
+  }
+  return (
+    <Image
+      systemName="gamecontroller.fill"
+      foregroundStyle="#6C5CE7"
+      font={26}
+      frame={{ width, height }}
+    />
+  )
 }
 
 function Elapsed({ state, font }: { state: PlayState; font?: number }) {
@@ -53,11 +88,7 @@ function Elapsed({ state, font }: { state: PlayState; font?: number }) {
 function ContentView(state: PlayState) {
   return (
     <HStack spacing={12} padding={{ horizontal: 16, vertical: 12 }}>
-      <Image
-        systemName="gamecontroller.fill"
-        foregroundStyle="#6C5CE7"
-        font={26}
-      />
+      <CoverThumb state={state} width={36} height={48} cornerRadius={6} />
       <VStack alignment="leading" spacing={2}>
         <Text fontWeight="semibold" lineLimit={1}>
           {state.title}
@@ -82,7 +113,11 @@ const builder: LiveActivityUIBuilder<PlayState> = (state) => (
   <LiveActivityUI
     content={<ContentView {...state} />}
     compactLeading={
-      <Image systemName="gamecontroller.fill" foregroundStyle="#6C5CE7" />
+      state.coverPath ? (
+        <CoverThumb state={state} width={16} height={21} cornerRadius={4} />
+      ) : (
+        <Image systemName="gamecontroller.fill" foregroundStyle="#6C5CE7" />
+      )
     }
     compactTrailing={<Elapsed state={state} />}
     minimal={
