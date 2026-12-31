@@ -949,11 +949,27 @@ function PlayingSheet({
         navigationBarTitleDisplayMode="inline"
         presentationDetents={["medium", "large"]}
         presentationDragIndicator="visible"
-        toolbar={{
-          cancellationAction: (
-            <Button title="閉じる" action={onClose} />
-          ),
-        }}
+        toolbar={
+          <Toolbar>
+            <ToolbarItem placement="topBarLeading">
+              <Button
+                title=""
+                systemImage="xmark"
+                foregroundStyle="secondaryLabel"
+                action={() => setConfirmingDiscard(true)}
+              />
+            </ToolbarItem>
+            <ToolbarItem placement="topBarTrailing">
+              <Button
+                title=""
+                systemImage="checkmark"
+                fontWeight="semibold"
+                foregroundStyle={ACCENT}
+                action={ctx.finishTimer}
+              />
+            </ToolbarItem>
+          </Toolbar>
+        }
         confirmationDialog={{
           isPresented: confirmingDiscard,
           onChanged: setConfirmingDiscard,
@@ -996,40 +1012,23 @@ function PlayingSheet({
                 ) : null}
               </VStack>
             </HStack>
-            <HStack spacing={12}>
-              {paused ? (
-                <PillButton
-                  title="再開"
-                  systemImage="play.fill"
-                  action={ctx.resumeTimer}
-                  bg="rgba(120,120,128,0.16)"
-                  fg="label"
-                />
-              ) : (
-                <PillButton
-                  title="一時停止"
-                  systemImage="pause.fill"
-                  action={ctx.pauseTimer}
-                  bg="rgba(120,120,128,0.16)"
-                  fg="label"
-                />
-              )}
+            {paused ? (
               <PillButton
-                title="終了して保存"
-                systemImage="stop.fill"
-                action={ctx.finishTimer}
-                bg={ACCENT}
-                fg="#ffffff"
+                title="再開"
+                systemImage="play.fill"
+                action={ctx.resumeTimer}
+                bg="rgba(120,120,128,0.16)"
+                fg="label"
               />
-            </HStack>
-            <PillButton
-              title="記録を破棄"
-              systemImage="trash"
-              action={() => setConfirmingDiscard(true)}
-              bg="rgba(255,59,48,0.12)"
-              fg="#ff453a"
-              compact
-            />
+            ) : (
+              <PillButton
+                title="一時停止"
+                systemImage="pause.fill"
+                action={ctx.pauseTimer}
+                bg="rgba(120,120,128,0.16)"
+                fg="label"
+              />
+            )}
           </VStack>
         </Section>
       </List>
