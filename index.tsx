@@ -705,6 +705,39 @@ function CoverImage({
   return placeholder
 }
 
+// プラットフォームごとのテーマカラー。プリセット外の自由入力名にも
+// 部分一致で色が付くよう、キーワードで判定する。
+function platformTheme(platform: string): { tint: string; fg: string } {
+  const p = platform.toLowerCase()
+  if (p.includes("switch") || p.includes("nintendo")) {
+    return { tint: "#E60012", fg: "white" } // 任天堂レッド
+  }
+  if (p.includes("playstation") || /\bps[0-9]/.test(p) || p.includes("ps vita")) {
+    return { tint: "#0070CC", fg: "white" } // PSブルー
+  }
+  if (p.includes("xbox")) {
+    return { tint: "#107C10", fg: "white" } // Xboxグリーン
+  }
+  if (p.includes("steam")) {
+    return { tint: "#2A475E", fg: "white" } // Steamの濃紺
+  }
+  if (p.includes("android")) {
+    return { tint: "#3DDC84", fg: "black" } // Androidグリーン（明るいので黒文字）
+  }
+  if (p.includes("ios") || p.includes("iphone") || p.includes("ipad")) {
+    return { tint: "#1C1C1E", fg: "white" }
+  }
+  if (
+    p.includes("pc") ||
+    p.includes("windows") ||
+    p.includes("mac") ||
+    p.includes("linux")
+  ) {
+    return { tint: "#636366", fg: "white" }
+  }
+  return { tint: ACCENT, fg: "white" }
+}
+
 function PlatformBadge({
   platform,
   small = false,
@@ -712,17 +745,20 @@ function PlatformBadge({
   platform: string
   small?: boolean
 }) {
+  const theme = platformTheme(platform)
   return (
     <Text
       font={small ? 9 : 11}
       fontWeight="semibold"
-      foregroundStyle="white"
+      foregroundStyle={theme.fg}
       lineLimit={1}
       padding={
         small ? { horizontal: 5, vertical: 2 } : { horizontal: 7, vertical: 3 }
       }
-      background={ACCENT}
-      clipShape="capsule"
+      glassEffect={{
+        glass: UIGlass.regular().tint(theme.tint),
+        shape: { type: "rect", cornerRadius: 999 },
+      }}
     >
       {platform}
     </Text>
@@ -3067,7 +3103,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.1</Text>
+            <Text>0.5.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
