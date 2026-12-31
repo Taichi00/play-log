@@ -461,6 +461,7 @@ function App() {
                 <PlayingSheet
                   ctx={ctx}
                   namespace={namespace}
+                  presented={showPlaying && !!data.active}
                   onClose={() => setShowPlaying(false)}
                 />
               ) : (
@@ -927,22 +928,43 @@ const PLAYING_SHEET_FADE_DURATION = 0.35
 function PlayingSheet({
   ctx,
   namespace,
+  presented,
   onClose,
 }: {
   ctx: Ctx
   namespace?: any
+  presented: boolean
   onClose: () => void
 }) {
   const { data } = ctx
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   const [contentOpacity, setContentOpacity] = useState(0)
+  const [fadeDuration, setFadeDuration] = useState(0)
+  // シート内容はタイマー計測中ずっと構築されているため、マウント時ではなく
+  // 表示(presented)への切り替わりをトリガーにフェードインする。
+  // リセット(opacity=0)はアニメーション時間0で即時に行い、開いた瞬間に
+  // 逆フェード(1→0)が見えないようにする。
   useEffect(() => {
-    const timer = setTimeout(
+    if (!presented) {
+      setFadeDuration(0)
+      setContentOpacity(0)
+      return
+    }
+    setFadeDuration(0)
+    setContentOpacity(0)
+    const enableTimer = setTimeout(
+      () => setFadeDuration(PLAYING_SHEET_FADE_DURATION),
+      50
+    )
+    const fadeTimer = setTimeout(
       () => setContentOpacity(1),
       PLAYING_SHEET_FADE_DELAY_MS
     )
-    return () => clearTimeout(timer)
-  }, [])
+    return () => {
+      clearTimeout(enableTimer)
+      clearTimeout(fadeTimer)
+    }
+  }, [presented])
   const active = data.active
   if (!active) return <Text> </Text>
   const game = data.games.find((g) => g.id === active.gameId)
@@ -1003,7 +1025,7 @@ function PlayingSheet({
             opacity={contentOpacity}
             animation={{
               animation: Animation.smooth({
-                duration: PLAYING_SHEET_FADE_DURATION,
+                duration: fadeDuration,
               }),
               value: contentOpacity,
             }}
