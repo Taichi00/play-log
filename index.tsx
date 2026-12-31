@@ -1094,12 +1094,6 @@ function GameDetail({
   const fg2 = theme?.fg2 ?? "secondaryLabel"
   const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
   const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
-  const secondaryBg = theme
-    ? theme.dark
-      ? "rgba(255,255,255,0.18)"
-      : "rgba(0,0,0,0.08)"
-    : "systemGray5"
-  const secondaryFg = theme ? theme.fg : ACCENT
 
   return (
     <ZStack
@@ -1219,7 +1213,7 @@ function GameDetail({
         <VStack
           spacing={12}
           frame={{ maxWidth: "infinity" }}
-          padding={{ top: 8, bottom: 8 }}
+          padding={{ top: 24, bottom: 8 }}
           listRowSeparator="hidden"
           listRowBackground={<Rectangle fill="clear" />}
         >
@@ -1293,17 +1287,24 @@ function GameDetail({
               fg={primaryFg}
             />
           )}
-          <PillButton
-            title="手入力で記録を追加"
-            systemImage="square.and.pencil"
-            action={() => setShowManual(true)}
-            bg={secondaryBg}
-            fg={secondaryFg}
-          />
         </VStack>
       </Section>
 
-      <Section header={<Text foregroundStyle={fg2}>セッション履歴</Text>}>
+      <Section
+        header={
+          <HStack>
+            <Text foregroundStyle={fg2}>セッション履歴</Text>
+            <Spacer />
+            <ZStack
+              frame={{ width: 36, height: 36 }}
+              contentShape={{ type: "rect", cornerRadius: 8 }}
+              onTapGesture={() => setShowManual(true)}
+            >
+              <Image systemName="square.and.pencil" foregroundStyle={fg ?? fg2} />
+            </ZStack>
+          </HStack>
+        }
+      >
         {sessions.length ? (
           sessions.map((session) => (
             <HStack
