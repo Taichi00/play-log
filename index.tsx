@@ -229,6 +229,9 @@ function App() {
   const [loaded, setLoaded] = useState(false)
   const [now, setNow] = useState(Date.now())
   const [showPlaying, setShowPlaying] = useState(false)
+  // 開くたびに増やし、PlayingSheetをkeyで再マウントさせて
+  // フェードインを毎回最初から実行させる。
+  const [playingOpenCount, setPlayingOpenCount] = useState(0)
   const dataRef = useRef<PlayLogData>(emptyData())
   const activityRef = useRef<any>(null)
 
@@ -432,7 +435,10 @@ function App() {
     finishTimer,
     discardTimer,
     addPost,
-    openPlaying: () => setShowPlaying(true),
+    openPlaying: () => {
+      setPlayingOpenCount((count) => count + 1)
+      setShowPlaying(true)
+    },
   }
 
   if (!loaded) {
@@ -459,9 +465,9 @@ function App() {
               },
               content: data.active ? (
                 <PlayingSheet
+                  key={playingOpenCount}
                   ctx={ctx}
                   namespace={namespace}
-                  presented={showPlaying && !!data.active}
                   onClose={() => setShowPlaying(false)}
                 />
               ) : (
@@ -928,43 +934,26 @@ const PLAYING_SHEET_FADE_DURATION = 0.35
 function PlayingSheet({
   ctx,
   namespace,
-  presented,
   onClose,
 }: {
   ctx: Ctx
   namespace?: any
-  presented: boolean
   onClose: () => void
 }) {
   const { data } = ctx
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   const [contentOpacity, setContentOpacity] = useState(0)
-  const [fadeDuration, setFadeDuration] = useState(0)
-  // シート内容はタイマー計測中ずっと構築されているため、マウント時ではなく
-  // 表示(presented)への切り替わりをトリガーにフェードインする。
-  // リセット(opacity=0)はアニメーション時間0で即時に行い、開いた瞬間に
-  // 逆フェード(1→0)が見えないようにする。
+  // 開くたびにkeyが変わって再マウントされるため、マウント時を起点に
+  // 遅延後フェードインすれば毎回フェードが入る。
+  // (閉じている間はsheet contentへのprop更新が届かず、presented方式では
+  // 2回目以降の表示を検知できなかった)
   useEffect(() => {
-    if (!presented) {
-      setFadeDuration(0)
-      setContentOpacity(0)
-      return
-    }
-    setFadeDuration(0)
-    setContentOpacity(0)
-    const enableTimer = setTimeout(
-      () => setFadeDuration(PLAYING_SHEET_FADE_DURATION),
-      50
-    )
     const fadeTimer = setTimeout(
       () => setContentOpacity(1),
       PLAYING_SHEET_FADE_DELAY_MS
     )
-    return () => {
-      clearTimeout(enableTimer)
-      clearTimeout(fadeTimer)
-    }
-  }, [presented])
+    return () => clearTimeout(fadeTimer)
+  }, [])
   const active = data.active
   if (!active) return <Text> </Text>
   const game = data.games.find((g) => g.id === active.gameId)
@@ -1025,7 +1014,7 @@ function PlayingSheet({
             opacity={contentOpacity}
             animation={{
               animation: Animation.smooth({
-                duration: fadeDuration,
+                duration: PLAYING_SHEET_FADE_DURATION,
               }),
               value: contentOpacity,
             }}
