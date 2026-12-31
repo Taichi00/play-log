@@ -13,7 +13,7 @@
 // to the default name/cover, so search keeps working either way.
 
 import { Path } from "scripting"
-import { coversDir } from "./core"
+import { TimeToBeat, coversDir } from "./core"
 
 declare const Keychain: any
 declare const FileManager: any
@@ -126,6 +126,9 @@ export type IgdbCandidate = {
   platforms: string[]
   genres: string[] // IGDB genre names (English); display via genreLabel()
   companies: string[] // developer/publisher names as-is (e.g. "Nintendo")
+  // Estimated main-story clear time; undefined = fetch failed (the
+  // launch backfill will retry), null = IGDB has no data.
+  timeToBeat?: TimeToBeat | null
   releaseYear?: number
 }
 
@@ -222,6 +225,44 @@ export async function fetchGameMetaForGames(
         companies: row ? companyNames(row) : [],
       })
     }
+  }
+  return result
+}
+
+// Estimated main-story clear time (game_time_to_beats.hastily, in
+// seconds) for the given games. Only hastily + count are kept.
+// Returns a map for every requested id: null when IGDB has no data
+// (or no usable hastily value), so callers can mark those as done.
+// Throws on network/auth failure, leaving games untouched for a
+// retry on next launch.
+export async function fetchTimeToBeatForGames(
+  igdbIds: number[]
+): Promise<Map<number, TimeToBeat | null>> {
+  const result = new Map<number, TimeToBeat | null>()
+  const unique = Array.from(new Set(igdbIds))
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100)
+    const rows = await igdbQuery(
+      "game_time_to_beats",
+      "fields game_id, hastily, count; " +
+        `where game_id = (${chunk.join(",")}); limit 100;`
+    )
+    const byGame = new Map<number, TimeToBeat>()
+    for (const r of rows) {
+      if (!r || typeof r.game_id !== "number") continue
+      if (typeof r.hastily !== "number" || !(r.hastily > 0)) continue
+      const entry: TimeToBeat = { hastily: r.hastily }
+      if (typeof r.count === "number" && r.count >= 0) {
+        entry.count = Math.round(r.count)
+      }
+      // One row per game is expected; if duplicated keep the one
+      // backed by more submissions.
+      const existing = byGame.get(r.game_id)
+      if (!existing || (entry.count || 0) > (existing.count || 0)) {
+        byGame.set(r.game_id, entry)
+      }
+    }
+    for (const id of chunk) result.set(id, byGame.get(id) ?? null)
   }
   return result
 }
@@ -336,6 +377,21 @@ export async function searchGames(term: string): Promise<IgdbCandidate[]> {
       }
     } catch (e) {
       // keep whatever title we already have
+    }
+  }
+
+  // Estimated clear time, best-effort: on failure timeToBeat stays
+  // undefined and the launch backfill retries after registration.
+  if (candidates.length) {
+    try {
+      const fetched = await fetchTimeToBeatForGames(
+        candidates.map((c) => c.igdbId)
+      )
+      for (const c of candidates) {
+        if (fetched.has(c.igdbId)) c.timeToBeat = fetched.get(c.igdbId)
+      }
+    } catch (e) {
+      // keep candidates without estimates
     }
   }
   return candidates

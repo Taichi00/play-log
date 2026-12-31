@@ -64,6 +64,7 @@ import {
   fmtDate,
   fmtDateTime,
   fmtDuration,
+  fmtTimeToBeat,
   gameLastPlayedAt,
   gameTotalSec,
   genreLabel,
@@ -82,6 +83,7 @@ import {
   downloadCover,
   fetchCoverCandidates,
   fetchGameMetaForGames,
+  fetchTimeToBeatForGames,
   getCredentials,
   hasCredentials,
   hiResCoverUrl,
@@ -290,44 +292,63 @@ function App() {
     })
   }
 
-  // One-time backfill (v0.4.0 genres, v0.4.1 companies): games
-  // registered before each feature have that field === undefined.
-  // Fetch both in one IGDB query by igdbId; a successful fetch always
-  // writes an array (possibly empty) for whichever field was missing,
-  // so each game is only fetched once per field. Games whose genres
-  // were already backfilled in v0.4.0 still get companies here.
-  // Failures leave the fields undefined and are retried on the next
-  // launch. Manual games (no igdbId) are skipped.
+  // One-time backfill (v0.4.0 genres, v0.4.1 companies, v0.5.0
+  // time-to-beat): games registered before each feature have that
+  // field === undefined. Genres+companies come from one IGDB query;
+  // time-to-beat is a separate endpoint, fetched independently so a
+  // failure in one doesn't block the other. A successful fetch always
+  // writes a value (possibly [] / null) for whichever field was
+  // missing, so each game is only fetched once per field. Failures
+  // leave the fields undefined and are retried on the next launch.
+  // Manual games (no igdbId) are skipped.
   async function backfillGameMeta() {
     if (!hasCredentials()) return
-    const targets = dataRef.current.games.filter(
+    const metaTargets = dataRef.current.games.filter(
       (g) =>
         g.igdbId != null &&
         (g.genres === undefined || g.companies === undefined)
     )
-    if (!targets.length) return
-    try {
-      const fetched = await fetchGameMetaForGames(
-        targets.map((g) => g.igdbId!)
-      )
-      const current = dataRef.current
-      update({
-        ...current,
-        games: current.games.map((g) => {
-          if (g.igdbId == null || !fetched.has(g.igdbId)) return g
-          if (g.genres !== undefined && g.companies !== undefined) return g
-          const meta = fetched.get(g.igdbId)!
-          return {
-            ...g,
-            genres: g.genres === undefined ? meta.genres : g.genres,
-            companies:
-              g.companies === undefined ? meta.companies : g.companies,
+    const ttbTargets = dataRef.current.games.filter(
+      (g) => g.igdbId != null && g.timeToBeat === undefined
+    )
+    if (!metaTargets.length && !ttbTargets.length) return
+    const [meta, ttb] = await Promise.all([
+      metaTargets.length
+        ? fetchGameMetaForGames(metaTargets.map((g) => g.igdbId!)).catch(
+            () => null
+          )
+        : Promise.resolve(null),
+      ttbTargets.length
+        ? fetchTimeToBeatForGames(ttbTargets.map((g) => g.igdbId!)).catch(
+            () => null
+          )
+        : Promise.resolve(null),
+    ])
+    if (!meta && !ttb) return
+    const current = dataRef.current
+    update({
+      ...current,
+      games: current.games.map((g) => {
+        if (g.igdbId == null) return g
+        let next = g
+        if (
+          meta &&
+          meta.has(g.igdbId) &&
+          (g.genres === undefined || g.companies === undefined)
+        ) {
+          const m = meta.get(g.igdbId)!
+          next = {
+            ...next,
+            genres: g.genres === undefined ? m.genres : g.genres,
+            companies: g.companies === undefined ? m.companies : g.companies,
           }
-        }),
-      })
-    } catch (e) {
-      // best-effort; retried next launch
-    }
+        }
+        if (ttb && ttb.has(g.igdbId) && g.timeToBeat === undefined) {
+          next = { ...next, timeToBeat: ttb.get(g.igdbId) }
+        }
+        return next
+      }),
+    })
   }
 
   function playState(d: PlayLogData): PlayState | null {
@@ -1798,6 +1819,10 @@ function GameDetail({
   const fg2 = theme?.fg2 ?? "secondaryLabel"
   const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
   const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
+  // Estimated main-story clear time (IGDB hastily) vs. own play time.
+  const ttb = game.timeToBeat
+  const playedSec = gameTotalSec(data, gameId)
+  const ttbRatio = ttb ? playedSec / ttb.hastily : 0
 
   return (
     <ZStack
@@ -1994,6 +2019,64 @@ function GameDetail({
           )}
         </VStack>
       </Section>
+
+      {ttb ? (
+        <Section>
+          <VStack
+            alignment="leading"
+            spacing={8}
+            padding={{ vertical: 4 }}
+            listRowSeparator="hidden"
+            listRowBackground={<Rectangle fill="clear" />}
+          >
+            <HStack>
+              <Text foregroundStyle={fg}>推定クリア時間</Text>
+              <Spacer />
+              <Text fontWeight="semibold" foregroundStyle={fg}>
+                {fmtTimeToBeat(ttb.hastily)}
+              </Text>
+            </HStack>
+            <ZStack
+              alignment="leading"
+              frame={{ maxWidth: "infinity", alignment: "center" }}
+            >
+              <RoundedRectangle
+                fill={
+                  theme
+                    ? theme.dark
+                      ? "rgba(255,255,255,0.25)"
+                      : "rgba(0,0,0,0.12)"
+                    : "systemGray5"
+                }
+                frame={{ width: 320, height: 8 }}
+                cornerRadius={4}
+              />
+              <RoundedRectangle
+                fill={primaryBg}
+                frame={{
+                  width:
+                    ttbRatio <= 0
+                      ? 0
+                      : Math.max(8, Math.min(1, ttbRatio) * 320),
+                  height: 8,
+                }}
+                cornerRadius={4}
+              />
+            </ZStack>
+            <HStack>
+              <Text font={13} foregroundStyle={fg2}>
+                プレイ済み {fmtDuration(playedSec)}（約
+                {Math.round(ttbRatio * 100)}%）
+              </Text>
+              <Spacer />
+              <Text font={11} foregroundStyle={fg2}>
+                IGDBの投稿データより
+                {ttb.count ? `・${ttb.count}件の投稿` : ""}
+              </Text>
+            </HStack>
+          </VStack>
+        </Section>
+      ) : null}
 
       <Section
         header={
@@ -2492,6 +2575,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         igdbId: selected ? selected.igdbId : undefined,
         genres: selected ? selected.genres : undefined,
         companies: selected ? selected.companies : undefined,
+        timeToBeat: selected ? selected.timeToBeat : undefined,
         coverUrl: selected ? selected.coverUrl : undefined,
         createdAt: Date.now(),
       }
@@ -2976,7 +3060,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.4.1</Text>
+            <Text>0.5.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

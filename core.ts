@@ -8,6 +8,12 @@ import { Path } from "scripting"
 
 declare const FileManager: any
 
+// IGDB game_time_to_beats, main story only (hastily). Seconds.
+export type TimeToBeat = {
+  hastily: number
+  count?: number // number of user submissions behind the estimate
+}
+
 export type Game = {
   id: string
   title: string
@@ -22,6 +28,10 @@ export type Game = {
   // "Nintendo". undefined = not fetched yet (pre-v0.4.1 registrations
   // and manual entries); [] = fetched, IGDB has no such company.
   companies?: string[]
+  // Estimated main-story clear time from IGDB. undefined = not fetched
+  // yet (pre-v0.5.0 registrations and manual entries); null = fetched,
+  // IGDB has no time-to-beat data for it.
+  timeToBeat?: TimeToBeat | null
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
   createdAt: number
@@ -110,9 +120,34 @@ function sanitize(raw: any): PlayLogData {
   const data = emptyData()
   if (!raw || typeof raw !== "object") return data
   if (Array.isArray(raw.games)) {
-    data.games = raw.games.filter(
-      (g: any) => g && g.id && g.title && g.platform
-    )
+    data.games = raw.games
+      .filter((g: any) => g && g.id && g.title && g.platform)
+      .map((g: any) => {
+        // Validate timeToBeat so a hand-edited / old backup can't put
+        // junk into the detail screen. Invalid shapes become undefined
+        // (= not fetched) so the backfill can fetch a clean value.
+        if (g.timeToBeat === undefined || g.timeToBeat === null) return g
+        const t = g.timeToBeat
+        if (
+          t &&
+          typeof t === "object" &&
+          typeof t.hastily === "number" &&
+          Number.isFinite(t.hastily) &&
+          t.hastily > 0
+        ) {
+          const clean: TimeToBeat = { hastily: t.hastily }
+          if (
+            typeof t.count === "number" &&
+            Number.isFinite(t.count) &&
+            t.count >= 0
+          ) {
+            clean.count = Math.round(t.count)
+          }
+          return { ...g, timeToBeat: clean }
+        }
+        const { timeToBeat, ...rest } = g
+        return rest
+      })
   }
   if (Array.isArray(raw.sessions)) {
     data.sessions = raw.sessions.filter(
@@ -192,6 +227,19 @@ export function fmtDuration(sec: number): string {
   const h = Math.floor(m / 60)
   const rm = m % 60
   return rm ? `${h}時間${rm}分` : `${h}時間`
+}
+
+// Estimated clear time, rounded coarsely since it is an estimate:
+// 約45分 / 約2.5時間 / 約38時間
+export function fmtTimeToBeat(sec: number): string {
+  const s = Math.max(0, sec)
+  if (s < 3600) return `約${Math.max(1, Math.round(s / 60))}分`
+  const h = s / 3600
+  if (h < 10) {
+    const rounded = Math.round(h * 2) / 2
+    return `約${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}時間`
+  }
+  return `約${Math.round(h)}時間`
 }
 
 export function fmtDate(ts: number): string {
