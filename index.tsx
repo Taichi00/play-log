@@ -1370,12 +1370,14 @@ function GameGrid({
   namespace?: any
 }) {
   const { data } = ctx
+  // Cell width assumes a 402pt screen: 402 - 10*2 (page padding)
+  // - 8*2 (column spacing) = 366, / 3 columns = 122.
   return (
     <LazyVGrid
-      spacing={16}
+      spacing={14}
       columns={[
-        { size: { type: "flexible" } },
-        { size: { type: "flexible" } },
+        { size: { type: "flexible" }, spacing: 8 },
+        { size: { type: "flexible" }, spacing: 8 },
         { size: { type: "flexible" } },
       ]}
     >
@@ -1389,7 +1391,7 @@ function GameGrid({
           <VStack
             alignment="leading"
             spacing={6}
-            frame={{ width: 104 }}
+            frame={{ width: 122 }}
             contentShape={{ type: "rect", cornerRadius: 10 }}
           >
             <ZStack
@@ -1398,7 +1400,7 @@ function GameGrid({
                 namespace ? { id: game.id, namespace } : undefined
               }
             >
-              <CoverImage game={game} width={104} height={139} cornerRadius={10} />
+              <CoverImage game={game} width={122} height={163} cornerRadius={10} />
               {data.active && data.active.gameId === game.id ? (
                 <Text
                   font={9}
@@ -1417,7 +1419,8 @@ function GameGrid({
               fontWeight="semibold"
               foregroundStyle="label"
               lineLimit={2}
-              frame={{ width: 104, height: 34, alignment: "topLeading" }}
+              multilineTextAlignment="leading"
+              frame={{ width: 122, height: 34, alignment: "topLeading" }}
             >
               {game.title}
             </Text>
@@ -1621,7 +1624,11 @@ function FilteredGamesPage({
         safeAreaInset={miniPlayerInset(!!data.active)}
         toolbar={gamesToolbar(ctx)}
       >
-        <VStack spacing={16} padding={16} frame={{ maxWidth: "infinity" }}>
+        <VStack
+          spacing={16}
+          padding={{ horizontal: 10, vertical: 16 }}
+          frame={{ maxWidth: "infinity" }}
+        >
           {games.length ? (
             <GameGrid ctx={ctx} games={games} namespace={namespace} />
           ) : (
@@ -1700,7 +1707,11 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
           toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
           sheet={sheet}
         >
-          <VStack spacing={16} padding={16} frame={{ maxWidth: "infinity" }}>
+          <VStack
+            spacing={16}
+            padding={{ horizontal: 10, vertical: 16 }}
+            frame={{ maxWidth: "infinity" }}
+          >
             {!searching ? (
               <VStack spacing={0} frame={{ maxWidth: "infinity" }}>
                 <FilterEntryRow ctx={ctx} namespace={namespace} kind="platform" />
@@ -3103,7 +3114,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.2</Text>
+            <Text>0.5.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
