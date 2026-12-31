@@ -92,8 +92,17 @@ declare const Pasteboard: any
 declare const Dialog: any
 declare const Data: any
 declare const UIImage: any
+declare const Animation: any
+declare const Transition: any
 
 const ACCENT = "#6C5CE7"
+
+// リスト末尾がミニプレイヤーに隠れないための下部余白
+function miniPlayerInset(active: boolean) {
+  return active
+    ? { bottom: { spacing: 0, content: <Spacer frame={{ height: 84 }} /> } }
+    : undefined
+}
 
 // ---------- cover artwork theme (game detail) ----------
 
@@ -317,7 +326,7 @@ function App() {
     }
     update(next)
     void syncLiveActivity(next, true)
-    setShowPlaying(true)
+    // 開始時はシートを開かず、ミニプレイヤー表示だけにする
   }
 
   function pauseTimer() {
@@ -420,7 +429,11 @@ function App() {
     )
   }
 
+  const activeGame = data.active
+    ? data.games.find((g) => g.id === data.active!.gameId)
+    : undefined
   return (
+    <ZStack alignment="bottom">
     <Group
       sheet={{
         isPresented: showPlaying && !!data.active,
@@ -449,6 +462,80 @@ function App() {
         </Tab>
       </TabView>
     </Group>
+    <VStack
+      padding={{ bottom: 60, horizontal: 12 }}
+      animation={{
+        animation: Animation.smooth({ duration: 0.35 }),
+        value: data.active
+          ? `${data.active.id}-${isPaused(data.active)}`
+          : "",
+      }}
+    >
+      {data.active && activeGame ? (
+        <Group
+          transition={Transition.move("bottom")
+            .combined(Transition.opacity())
+            .animation(Animation.smooth({ duration: 0.35 }))}
+        >
+          <MiniPlayer ctx={ctx} game={activeGame} />
+        </Group>
+      ) : null}
+    </VStack>
+    </ZStack>
+  )
+}
+
+// タブバーの上に浮くミニプレイヤー（計測中のみ表示）
+function MiniPlayer({ ctx, game }: { ctx: Ctx; game: Game }) {
+  const active = ctx.data.active
+  if (!active) return null
+  const paused = isPaused(active)
+  return (
+    <HStack
+      spacing={12}
+      padding={{ horizontal: 14, vertical: 10 }}
+      frame={{ maxWidth: "infinity" }}
+      glassEffect={{
+        glass: UIGlass.regular().interactive(),
+        shape: { type: "rect", cornerRadius: 32 },
+      }}
+      contentShape={{ type: "rect", cornerRadius: 32 }}
+      onTapGesture={ctx.openPlaying}
+    >
+      <CoverImage game={game} width={36} height={48} cornerRadius={6} />
+      <VStack
+        alignment="leading"
+        spacing={2}
+        frame={{ maxWidth: "infinity", alignment: "leading" }}
+      >
+        <Text fontWeight="bold" lineLimit={1} truncationMode="tail">
+          {game.title}
+        </Text>
+        <Text
+          font="footnote"
+          foregroundStyle={paused ? "systemOrange" : "secondaryLabel"}
+          lineLimit={1}
+        >
+          {paused ? "一時停止中" : game.platform}
+        </Text>
+      </VStack>
+      <Text
+        font={17}
+        fontWeight="semibold"
+        monospaced
+        foregroundStyle={paused ? "secondaryLabel" : undefined}
+      >
+        {fmtClock(activeElapsedSec(active, ctx.now))}
+      </Text>
+      <Button
+        title=""
+        buttonStyle="borderless"
+        systemImage={paused ? "play.fill" : "pause.fill"}
+        font={26}
+        foregroundStyle="label"
+        action={paused ? ctx.resumeTimer : ctx.pauseTimer}
+      />
+    </HStack>
   )
 }
 
@@ -606,6 +693,7 @@ async function confirmDelete(message: string): Promise<boolean> {
 function FeedTab({ ctx }: { ctx: Ctx }) {
   const { data } = ctx
   const [editingPost, setEditingPost] = useState<Post | null>(null)
+  const [draft, setDraft] = useState("")
   const posts = [...data.posts].sort((a, b) => b.createdAt - a.createdAt)
   const gameById = new Map(data.games.map((g) => [g.id, g]))
   const activeGame = data.active
@@ -624,6 +712,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
       <List
         listStyle="plain"
         navigationTitle="PlayLog"
+        safeAreaInset={miniPlayerInset(!!data.active)}
         sheet={{
           isPresented: editingPost !== null,
           onChanged: (presented: boolean) => {
@@ -649,28 +738,52 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
           ),
         }}
       >
-        {data.active && activeGame ? (
-          <Section>
-            <Button action={ctx.openPlaying}>
-              <HStack spacing={12}>
-                <CoverImage game={activeGame} width={44} height={58} />
-                <VStack alignment="leading" spacing={3}>
-                  <Text fontWeight="semibold" lineLimit={1}>
-                    {activeGame.title}
-                  </Text>
-                  <Text font={13} foregroundStyle="secondaryLabel">
-                    {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
-                    {activeGame.platform}
-                  </Text>
-                </VStack>
-                <Spacer />
-                <Text font={20} fontWeight="semibold" monospaced>
+        <Section header={<Text>ひとこと投稿</Text>}>
+          {data.active && activeGame ? (
+            <HStack spacing={10}>
+              <CoverImage game={activeGame} width={30} height={40} cornerRadius={5} />
+              <VStack alignment="leading" spacing={2}>
+                <Text fontWeight="semibold" lineLimit={1}>
+                  {activeGame.title}
+                </Text>
+                <Text font={12} foregroundStyle="secondaryLabel">
+                  {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
                   {fmtClock(activeElapsedSec(data.active, ctx.now))}
                 </Text>
-              </HStack>
-            </Button>
-          </Section>
-        ) : recentGames.length ? (
+              </VStack>
+              <Spacer />
+            </HStack>
+          ) : null}
+          <HStack spacing={8}>
+            <TextField
+              title=""
+              value={draft}
+              onChanged={setDraft}
+              prompt={
+                data.active
+                  ? "今思ったことをそのまま…"
+                  : "プレイを開始すると投稿できます"
+              }
+              disabled={!data.active}
+              submitLabel="send"
+              onSubmit={() => {
+                if (!data.active || !draft.trim()) return
+                ctx.addPost(draft)
+                setDraft("")
+              }}
+            />
+            <Button
+              title="投稿"
+              disabled={!data.active || !draft.trim()}
+              action={() => {
+                ctx.addPost(draft)
+                setDraft("")
+              }}
+            />
+          </HStack>
+        </Section>
+
+        {!data.active && recentGames.length ? (
           <Section header={<Text>最近遊んだゲームから開始</Text>}>
             {recentGames.map((game) => (
               <HStack key={game.id} spacing={12}>
@@ -769,26 +882,15 @@ function EditPostSheet({
   )
 }
 
-// ---------- playing sheet (timer + in-play posting) ----------
+// ---------- playing detail sheet (50% bottom sheet from mini player) ----------
 
 function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const { data } = ctx
-  const [draft, setDraft] = useState("")
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
-  const [editingPost, setEditingPost] = useState<Post | null>(null)
   const active = data.active
   if (!active) return <Text> </Text>
   const game = data.games.find((g) => g.id === active.gameId)
   const paused = isPaused(active)
-  const sessionPosts = data.posts
-    .filter((p) => p.sessionId === active.id)
-    .sort((a, b) => b.createdAt - a.createdAt)
-
-  function submitPost() {
-    if (!draft.trim()) return
-    ctx.addPost(draft)
-    setDraft("")
-  }
 
   return (
     <NavigationStack>
@@ -796,33 +898,11 @@ function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         listStyle="plain"
         navigationTitle={paused ? "一時停止中" : "プレイ中"}
         navigationBarTitleDisplayMode="inline"
+        presentationDetents={["medium", "large"]}
+        presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: (
             <Button title="閉じる" action={onClose} />
-          ),
-        }}
-        sheet={{
-          isPresented: editingPost !== null,
-          onChanged: (presented: boolean) => {
-            if (!presented) setEditingPost(null)
-          },
-          content: editingPost ? (
-            <EditPostSheet
-              key={editingPost.id}
-              post={editingPost}
-              onSave={(text) => {
-                ctx.update({
-                  ...ctx.data,
-                  posts: ctx.data.posts.map((p) =>
-                    p.id === editingPost.id ? { ...p, text } : p
-                  ),
-                })
-                setEditingPost(null)
-              }}
-              onClose={() => setEditingPost(null)}
-            />
-          ) : (
-            <Text> </Text>
           ),
         }}
         confirmationDialog={{
@@ -842,15 +922,31 @@ function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         }}
       >
         <Section>
-          <VStack spacing={10} frame={{ maxWidth: "infinity" }}>
-            {game ? <CoverImage game={game} width={120} height={160} /> : null}
-            <Text font={20} fontWeight="bold" lineLimit={2}>
-              {game ? game.title : ""}
-            </Text>
-            {game ? <PlatformBadge platform={game.platform} /> : null}
-            <Text font={44} fontWeight="semibold" monospaced>
-              {fmtClock(activeElapsedSec(active, ctx.now))}
-            </Text>
+          <VStack
+            spacing={16}
+            frame={{ maxWidth: "infinity" }}
+            padding={{ top: 12, bottom: 12 }}
+            listRowSeparator="hidden"
+          >
+            <HStack spacing={16}>
+              {game ? (
+                <CoverImage game={game} width={84} height={112} cornerRadius={10} />
+              ) : null}
+              <VStack alignment="leading" spacing={6}>
+                <Text font={20} fontWeight="bold" lineLimit={2}>
+                  {game ? game.title : ""}
+                </Text>
+                {game ? <PlatformBadge platform={game.platform} /> : null}
+                <Text font={36} fontWeight="semibold" monospaced>
+                  {fmtClock(activeElapsedSec(active, ctx.now))}
+                </Text>
+                {paused ? (
+                  <Text font={13} foregroundStyle="systemOrange">
+                    一時停止中
+                  </Text>
+                ) : null}
+              </VStack>
+            </HStack>
             <HStack spacing={16}>
               {paused ? (
                 <Button
@@ -877,43 +973,6 @@ function PlayingSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
               action={() => setConfirmingDiscard(true)}
             />
           </VStack>
-        </Section>
-
-        <Section header={<Text>ひとこと投稿</Text>}>
-          <HStack spacing={8}>
-            <TextField
-              title=""
-              value={draft}
-              onChanged={setDraft}
-              prompt="今思ったことをそのまま…"
-              submitLabel="send"
-              onSubmit={submitPost}
-            />
-            <Button
-              title="投稿"
-              disabled={!draft.trim()}
-              action={submitPost}
-            />
-          </HStack>
-          {sessionPosts.map((post) => (
-            <PostRow
-              key={post.id}
-              post={post}
-              game={game}
-              showGame={false}
-              onEdit={() => setEditingPost(post)}
-              onDelete={() => {
-                void (async () => {
-                  if (await confirmDelete("この投稿を削除します。")) {
-                    ctx.update({
-                      ...ctx.data,
-                      posts: ctx.data.posts.filter((p) => p.id !== post.id),
-                    })
-                  }
-                })()
-              }}
-            />
-          ))}
         </Section>
       </List>
     </NavigationStack>
@@ -952,6 +1011,7 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
+        safeAreaInset={miniPlayerInset(!!data.active)}
         searchable={{
           value: query,
           onChanged: setQuery,
@@ -1114,6 +1174,7 @@ function GameDetail({
       navigationTitle={game.title}
       navigationBarTitleDisplayMode="inline"
       scrollContentBackground="hidden"
+      safeAreaInset={miniPlayerInset(!!data.active)}
       toolbarColorScheme={
         theme
           ? {
@@ -1930,7 +1991,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
 
   return (
     <NavigationStack>
-      <List listStyle="plain" navigationTitle="統計">
+      <List listStyle="plain" navigationTitle="統計" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
         <Section>
           <Picker
             value={period}
@@ -2186,7 +2247,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
   return (
     <NavigationStack>
-      <List listStyle="plain" navigationTitle="設定">
+      <List listStyle="plain" navigationTitle="設定" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
         <Section
           header={<Text>IGDB連携</Text>}
           footer={
