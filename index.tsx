@@ -919,6 +919,11 @@ function EditPostSheet({
 
 // ---------- playing detail sheet (50% bottom sheet from mini player) ----------
 
+// ズーム遷移中の一瞬のレイアウト崩れを隠すため、本体は遷移が落ち着いてから
+// フェードインさせる。遅延/フェード時間はここで調整する。
+const PLAYING_SHEET_FADE_DELAY_MS = 400
+const PLAYING_SHEET_FADE_DURATION = 0.35
+
 function PlayingSheet({
   ctx,
   namespace,
@@ -930,6 +935,14 @@ function PlayingSheet({
 }) {
   const { data } = ctx
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  const [contentOpacity, setContentOpacity] = useState(0)
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setContentOpacity(1),
+      PLAYING_SHEET_FADE_DELAY_MS
+    )
+    return () => clearTimeout(timer)
+  }, [])
   const active = data.active
   if (!active) return <Text> </Text>
   const game = data.games.find((g) => g.id === active.gameId)
@@ -987,6 +1000,13 @@ function PlayingSheet({
             frame={{ maxWidth: "infinity" }}
             padding={{ top: 12, bottom: 12 }}
             listRowSeparator="hidden"
+            opacity={contentOpacity}
+            animation={{
+              animation: Animation.smooth({
+                duration: PLAYING_SHEET_FADE_DURATION,
+              }),
+              value: contentOpacity,
+            }}
           >
             <HStack spacing={16}>
               {game ? (
