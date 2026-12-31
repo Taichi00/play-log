@@ -118,7 +118,19 @@ function Elapsed({
 
 function PauseResumeButton({ state }: { state: PlayState }) {
   return (
-    <Button buttonStyle="plain" intent={TogglePlayPauseIntent(undefined)}>
+    <Button
+      buttonStyle="plain"
+      intent={TogglePlayPauseIntent({
+        // Snapshot of the rendered state so perform can push the
+        // toggled UI immediately, without reading any file first.
+        paused: state.paused,
+        title: state.title,
+        platform: state.platform,
+        coverPath: state.coverPath ?? null,
+        fromMs: state.fromMs,
+        elapsedText: state.elapsedText,
+      })}
+    >
       <ZStack frame={{ width: 40, height: 40 }}>
         <Circle
           fill="rgba(120,120,128,0.25)"
@@ -136,9 +148,10 @@ function PauseResumeButton({ state }: { state: PlayState }) {
   )
 }
 
-// Lock Screen / expanded layout: cover on the left, three rows on
-// the right (title 1 line using the full column width, platform,
-// timer + pause/resume button).
+// Lock Screen / expanded layout: cover on the left; on the right,
+// the title on its own full-width line, then platform on the left
+// sharing the row band with the timer + pause/resume button pinned
+// to the trailing edge (vertically centered across rows 2-3).
 function ContentView(state: PlayState) {
   return (
     <HStack spacing={14} padding={{ horizontal: 16, vertical: 14 }}>
@@ -157,19 +170,27 @@ function ContentView(state: PlayState) {
         >
           {state.title}
         </Text>
-        <HStack spacing={6}>
-          <Circle
-            fill={state.paused ? "systemGray" : "systemGreen"}
-            frame={{ width: 8, height: 8 }}
-          />
-          <Text font={13} foregroundStyle="secondaryLabel" lineLimit={1}>
-            {state.paused ? `一時停止中 ・ ${state.platform}` : state.platform}
-          </Text>
-        </HStack>
-        <HStack spacing={12}>
-          <Elapsed state={state} font={20} charWidth={12} />
-          <PauseResumeButton state={state} />
+        <HStack
+          spacing={12}
+          alignment="center"
+          frame={{ maxWidth: "infinity" }}
+        >
+          <HStack spacing={6}>
+            <Circle
+              fill={state.paused ? "systemGray" : "systemGreen"}
+              frame={{ width: 8, height: 8 }}
+            />
+            <Text font={13} foregroundStyle="secondaryLabel" lineLimit={1}>
+              {state.paused
+                ? `一時停止中 ・ ${state.platform}`
+                : state.platform}
+            </Text>
+          </HStack>
           <Spacer />
+          <HStack spacing={12} alignment="center">
+            <Elapsed state={state} font={20} charWidth={12} />
+            <PauseResumeButton state={state} />
+          </HStack>
         </HStack>
       </VStack>
     </HStack>

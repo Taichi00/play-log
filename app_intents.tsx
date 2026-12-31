@@ -8,16 +8,23 @@
 // the same way, nor to reach the app Documents directory).
 //
 // Instead, the app mirrors the active timer into the App Group
-// container (playlog-live-timer.json, see core.ts). This intent:
-//   1. records a diagnostic in shared Storage immediately, so
-//      Settings can show whether perform even ran;
-//   2. toggles the mirrored timer and writes it back;
-//   3. updates the Live Activity UI right away;
-//   4. notifies the main app via shared Storage so it reconciles
-//      playlog.json from the mirror on launch / poll.
-// If the mirror is missing/unreadable (e.g. an activity started
-// before v0.7.1), it falls back to a toggle request in shared
-// Storage, applied by the app at the tap timestamp.
+// container (playlog-live-timer.json, see core.ts).
+//
+// v0.7.2 (instant feedback): the button passes a snapshot of the
+// state it was rendered with as intent params, so perform can build
+// the toggled Live Activity state and push the UI update FIRST,
+// before any file/Storage work. Diagnostics, the mirror write, and
+// the app notification all happen after the update. The toggle is
+// "set to target state" rather than a blind flip: a rapid second
+// tap on a not-yet-refreshed snapshot carries the same params and
+// therefore targets the same state, and the mirror write is skipped
+// if the mirror already is in the target state, so stale params
+// cannot corrupt the timer.
+//
+// If params are missing (an activity snapshot built before v0.7.2)
+// or the mirror is missing/unreadable, it falls back to the v0.7.1
+// flow: toggle the mirror, or leave a toggle request in shared
+// Storage that the app applies at the tap timestamp.
 
 import { AppIntentManager, AppIntentProtocol, LiveActivity, Path } from "scripting"
 
@@ -30,6 +37,18 @@ const TIMER_TOGGLE_REQUEST_KEY = "playlogTimerToggleRequestedAt"
 const INTENT_DIAG_KEY = "playlogIntentDiag"
 const LIVE_TIMER_FILE = "playlog-live-timer.json"
 
+// Snapshot of the Live Activity state the button was rendered with.
+// fromMs encodes the elapsed time while running (now - elapsed);
+// elapsedText carries the frozen elapsed while paused.
+export type TogglePlayPauseParams = {
+  paused: boolean
+  title: string
+  platform: string
+  coverPath: string | null
+  fromMs: number
+  elapsedText: string
+}
+
 function fmtClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec))
   const h = Math.floor(s / 3600)
@@ -37,6 +56,16 @@ function fmtClock(sec: number): string {
   const ss = s % 60
   const mm = h > 0 ? String(m).padStart(2, "0") : String(m)
   return `${h > 0 ? `${h}:` : ""}${mm}:${String(ss).padStart(2, "0")}`
+}
+
+function parseClock(text: string): number {
+  const parts = String(text || "")
+    .split(":")
+    .map((p) => parseInt(p, 10))
+  if (parts.some((p) => Number.isNaN(p))) return 0
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
+  if (parts.length === 2) return parts[0] * 60 + parts[1]
+  return 0
 }
 
 function diag(message: string) {
@@ -49,75 +78,140 @@ function diag(message: string) {
   }
 }
 
+function buildState(
+  base: { title: string; platform: string; coverPath: string | null },
+  paused: boolean,
+  elapsedSec: number,
+  now: number
+) {
+  const fromMs = now - elapsedSec * 1000
+  return {
+    title: base.title || "",
+    platform: base.platform || "",
+    paused,
+    elapsedText: fmtClock(elapsedSec),
+    fromMs,
+    toMs: fromMs + 24 * 3600 * 1000,
+    coverPath: base.coverPath ?? null,
+  }
+}
+
+async function updateLiveActivity(state: any): Promise<number> {
+  const LA: any = LiveActivity as any
+  if (!LA || !LA.getAllActivities || !LA.from) return 0
+  const activities = await LA.getAllActivities()
+  let updated = 0
+  for (const act of activities || []) {
+    if (!act || !act.id) continue
+    if (act.state && act.state !== "active" && act.state !== "stale") {
+      continue
+    }
+    if (act.name && act.name !== "PlayLiveActivity") continue
+    await LA.from(act.id, "PlayLiveActivity").update(state)
+    updated++
+  }
+  return updated
+}
+
+async function readMirror(): Promise<any | null> {
+  try {
+    const dir = FileManager.appGroupDocumentsDirectory
+    if (!dir) return null
+    const raw = await FileManager.readAsString(
+      Path.join(dir, LIVE_TIMER_FILE)
+    )
+    const mirror = JSON.parse(raw)
+    return mirror && mirror.active ? mirror : null
+  } catch (e) {
+    return null
+  }
+}
+
 export const TogglePlayPauseIntent = AppIntentManager.register({
   name: "TogglePlayPauseIntent",
   protocol: AppIntentProtocol.LiveActivityIntent,
-  perform: async () => {
+  perform: async (params?: TogglePlayPauseParams) => {
     const now = Date.now()
-    diag("実行開始")
     const trail: string[] = []
     let mirrorWritten = false
     try {
-      const dir = FileManager.appGroupDocumentsDirectory
-      if (!dir) throw new Error("appGroupDocumentsDirectoryが空")
-      const file = Path.join(dir, LIVE_TIMER_FILE)
-      const raw = await FileManager.readAsString(file)
-      const mirror = JSON.parse(raw)
-      if (!mirror || !mirror.active) {
-        diag("ミラーに計測中タイマーなし→依頼フラグ")
-        Storage.set(TIMER_TOGGLE_REQUEST_KEY, now, { shared: true })
-        return
-      }
-      trail.push("ミラー読込OK")
-      const active = mirror.active
-      if (active.runningSince == null) {
-        active.runningSince = now
-      } else {
-        active.accumulatedSec =
-          active.accumulatedSec +
-          Math.max(0, (now - active.runningSince) / 1000)
-        active.runningSince = null
-      }
-      mirror.updatedAt = now
-      mirror.source = "intent"
-      await FileManager.writeAsString(file, JSON.stringify(mirror))
-      mirrorWritten = true
-      trail.push("ミラー書込OK")
-      Storage.set(TIMER_CHANGED_KEY, now, { shared: true })
+      // Kick off the mirror read in parallel; it is only needed for
+      // the bookkeeping after the UI update.
+      const mirrorPromise = readMirror()
 
-      const paused = active.runningSince == null
-      const elapsed =
-        active.accumulatedSec +
-        (paused ? 0 : Math.max(0, (now - active.runningSince) / 1000))
-      const fromMs = now - elapsed * 1000
-      const state = {
-        title: mirror.title || "",
-        platform: mirror.platform || "",
-        paused,
-        elapsedText: fmtClock(elapsed),
-        fromMs,
-        toMs: fromMs + 24 * 3600 * 1000,
-        coverPath: mirror.coverPath ?? null,
-      }
-      const LA: any = LiveActivity as any
+      let targetPaused: boolean
       let updated = 0
-      if (LA && LA.getAllActivities && LA.from) {
-        const activities = await LA.getAllActivities()
-        trail.push(`activities=${(activities || []).length}`)
-        for (const act of activities || []) {
-          if (!act || !act.id) continue
-          if (act.state && act.state !== "active" && act.state !== "stale") {
-            continue
-          }
-          if (act.name && act.name !== "PlayLiveActivity") continue
-          await LA.from(act.id, "PlayLiveActivity").update(state)
-          updated++
-        }
+      if (params && typeof params.paused === "boolean") {
+        // Fast path: params carry everything needed to render the
+        // toggled state, so update the Live Activity before any
+        // file or Storage access.
+        targetPaused = !params.paused
+        const elapsed = params.paused
+          ? parseClock(params.elapsedText)
+          : Math.max(0, (now - params.fromMs) / 1000)
+        updated = await updateLiveActivity(
+          buildState(params, targetPaused, elapsed, now)
+        )
+        trail.push(`即時LA更新${updated}件`)
       } else {
-        trail.push("LiveActivity.from不可")
+        // Old snapshot without params: derive the state from the
+        // mirror, still updating the UI before writing anything.
+        const mirror = await mirrorPromise
+        if (!mirror) {
+          diag("paramsなし・ミラーなし→依頼フラグ")
+          Storage.set(TIMER_TOGGLE_REQUEST_KEY, now, { shared: true })
+          return
+        }
+        const active = mirror.active
+        targetPaused = active.runningSince != null
+        const elapsed =
+          active.accumulatedSec +
+          (active.runningSince == null
+            ? 0
+            : Math.max(0, (now - active.runningSince) / 1000))
+        updated = await updateLiveActivity(
+          buildState(mirror, targetPaused, elapsed, now)
+        )
+        trail.push(`ミラー経由LA更新${updated}件`)
+      }
+
+      // Bookkeeping after the UI update: bring the mirror to the
+      // target state (skipped if it already is there, which is how
+      // a duplicate tap with stale params is absorbed), then notify
+      // the app and record diagnostics.
+      const mirror = await mirrorPromise
+      if (mirror) {
+        const active = mirror.active
+        const mirrorPaused = active.runningSince == null
+        if (mirrorPaused !== targetPaused) {
+          if (targetPaused) {
+            active.accumulatedSec =
+              active.accumulatedSec +
+              Math.max(0, (now - active.runningSince) / 1000)
+            active.runningSince = null
+          } else {
+            active.runningSince = now
+          }
+          mirror.updatedAt = now
+          mirror.source = "intent"
+          const dir = FileManager.appGroupDocumentsDirectory
+          await FileManager.writeAsString(
+            Path.join(dir, LIVE_TIMER_FILE),
+            JSON.stringify(mirror)
+          )
+          mirrorWritten = true
+          trail.push("ミラー書込OK")
+        } else {
+          mirrorWritten = true
+          trail.push("ミラーは既に目標状態（重複タップ吸収）")
+        }
+        Storage.set(TIMER_CHANGED_KEY, now, { shared: true })
+      } else {
+        trail.push("ミラーなし→依頼フラグ")
+        Storage.set(TIMER_TOGGLE_REQUEST_KEY, now, { shared: true })
       }
       diag(
-        `成功: ${paused ? "一時停止" : "再開"} / LA更新${updated}件 [${trail.join(" / ")}]`
+        `成功: ${targetPaused ? "一時停止" : "再開"} [${trail.join(" / ")}]`
       )
     } catch (e: any) {
       // Only fall back to a toggle request if the mirror was not
