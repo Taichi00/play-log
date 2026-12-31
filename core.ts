@@ -352,6 +352,56 @@ export function toggledActive(active: ActiveTimer, now: number): ActiveTimer {
 //   at the stored timestamp when it next runs / polls.
 export const TIMER_CHANGED_KEY = "playlogTimerChangedAt"
 export const TIMER_TOGGLE_REQUEST_KEY = "playlogTimerToggleRequestedAt"
+// Intent execution diagnostic (shared Storage): last run time + result,
+// shown in Settings so a screenshot can pinpoint where it failed.
+export const INTENT_DIAG_KEY = "playlogIntentDiag"
+
+// Mirror of the active timer in the App Group container. The Live
+// Activity intent environment cannot be assumed to reach the app
+// Documents directory (v0.7.0 wrote playlog.json directly and the
+// button did nothing on device), but the App Group container is the
+// documented shared location (covers already live there). The app
+// writes this mirror on every timer change; the intent toggles the
+// mirror and updates the activity; the app reconciles from the
+// mirror on launch / poll. app_intents.tsx duplicates these constants
+// and the toggle math on purpose: it must stay self-contained like
+// KaraokeRecorder's working app_intents.tsx (no local imports).
+export const LIVE_TIMER_FILE = "playlog-live-timer.json"
+
+export type LiveTimerMirror = {
+  active: ActiveTimer | null
+  title: string
+  platform: string // display name (already shortened)
+  coverPath: string | null
+  updatedAt: number
+  source: "app" | "intent"
+}
+
+export async function writeLiveTimerMirror(
+  mirror: LiveTimerMirror
+): Promise<void> {
+  const dir = FileManager.appGroupDocumentsDirectory
+  if (!dir) return
+  await FileManager.writeAsString(
+    Path.join(dir, LIVE_TIMER_FILE),
+    JSON.stringify(mirror)
+  )
+}
+
+export async function readLiveTimerMirror(): Promise<LiveTimerMirror | null> {
+  try {
+    const dir = FileManager.appGroupDocumentsDirectory
+    if (!dir) return null
+    const raw = await FileManager.readAsString(
+      Path.join(dir, LIVE_TIMER_FILE)
+    )
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed.updatedAt !== "number") return null
+    return parsed as LiveTimerMirror
+  } catch (e) {
+    return null
+  }
+}
 
 // Short display name for badges / Live Activity only; the stored
 // platform value and theme-color detection keep the original name.

@@ -9,11 +9,15 @@
 import {
   Button,
   Circle,
+  EmptyView,
   HStack,
   Image,
   LiveActivity,
   LiveActivityUI,
+  LiveActivityUIExpandedBottom,
   LiveActivityUIExpandedCenter,
+  LiveActivityUIExpandedLeading,
+  LiveActivityUIExpandedTrailing,
   Spacer,
   Text,
   TimerIntervalLabel,
@@ -67,7 +71,22 @@ function CoverThumb({
   )
 }
 
-function Elapsed({ state, font }: { state: PlayState; font?: number }) {
+// TimerIntervalLabel reserves width for the longest value in its
+// interval, which left a blank gap after short elapsed times
+// ("0:19" + margin) in the Dynamic Island. Pin the frame to the
+// current magnitude (plus one character of headroom for the next
+// digit) and align the glyphs to the trailing edge so the right
+// side is flush.
+function Elapsed({
+  state,
+  font,
+  charWidth,
+}: {
+  state: PlayState
+  font?: number
+  charWidth: number
+}) {
+  const width = (state.elapsedText.length + 1) * charWidth
   if (state.paused) {
     return (
       <Text
@@ -75,6 +94,8 @@ function Elapsed({ state, font }: { state: PlayState; font?: number }) {
         font={font}
         fontWeight="semibold"
         foregroundStyle="secondaryLabel"
+        multilineTextAlignment="trailing"
+        frame={{ width, alignment: "trailing" }}
       >
         {state.elapsedText}
       </Text>
@@ -89,6 +110,8 @@ function Elapsed({ state, font }: { state: PlayState; font?: number }) {
       monospaced
       font={font}
       fontWeight="semibold"
+      multilineTextAlignment="trailing"
+      frame={{ width, alignment: "trailing" }}
     />
   )
 }
@@ -96,15 +119,15 @@ function Elapsed({ state, font }: { state: PlayState; font?: number }) {
 function PauseResumeButton({ state }: { state: PlayState }) {
   return (
     <Button buttonStyle="plain" intent={TogglePlayPauseIntent(undefined)}>
-      <ZStack frame={{ width: 44, height: 44 }}>
+      <ZStack frame={{ width: 40, height: 40 }}>
         <Circle
           fill="rgba(120,120,128,0.25)"
-          frame={{ width: 44, height: 44 }}
+          frame={{ width: 40, height: 40 }}
         />
         <Image
           systemName={state.paused ? "play.fill" : "pause.fill"}
           foregroundStyle="label"
-          font={17}
+          font={16}
           fontWeight="semibold"
           offset={state.paused ? { x: 1.5, y: 0 } : undefined}
         />
@@ -113,12 +136,25 @@ function PauseResumeButton({ state }: { state: PlayState }) {
   )
 }
 
+// Lock Screen / expanded layout: cover on the left, three rows on
+// the right (title 1 line using the full column width, platform,
+// timer + pause/resume button).
 function ContentView(state: PlayState) {
   return (
     <HStack spacing={14} padding={{ horizontal: 16, vertical: 14 }}>
       <CoverThumb state={state} width={54} height={72} cornerRadius={8} />
-      <VStack alignment="leading" spacing={4} layoutPriority={1}>
-        <Text fontWeight="semibold" font={17} lineLimit={2}>
+      <VStack
+        alignment="leading"
+        spacing={3}
+        layoutPriority={1}
+        frame={{ maxWidth: "infinity", alignment: "leading" }}
+      >
+        <Text
+          fontWeight="semibold"
+          font={17}
+          lineLimit={1}
+          frame={{ maxWidth: "infinity", alignment: "leading" }}
+        >
           {state.title}
         </Text>
         <HStack spacing={6}>
@@ -130,11 +166,11 @@ function ContentView(state: PlayState) {
             {state.paused ? `一時停止中 ・ ${state.platform}` : state.platform}
           </Text>
         </HStack>
-      </VStack>
-      <Spacer />
-      <VStack alignment="trailing" spacing={8}>
-        <Elapsed state={state} font={22} />
-        <PauseResumeButton state={state} />
+        <HStack spacing={12}>
+          <Elapsed state={state} font={20} charWidth={12} />
+          <PauseResumeButton state={state} />
+          <Spacer />
+        </HStack>
       </VStack>
     </HStack>
   )
@@ -150,7 +186,7 @@ const builder: LiveActivityUIBuilder<PlayState> = (state) => (
         <Image systemName="gamecontroller.fill" foregroundStyle="#6C5CE7" />
       )
     }
-    compactTrailing={<Elapsed state={state} />}
+    compactTrailing={<Elapsed state={state} charWidth={9.5} />}
     minimal={
       <Circle
         fill={state.paused ? "systemGray" : "systemGreen"}
@@ -158,9 +194,21 @@ const builder: LiveActivityUIBuilder<PlayState> = (state) => (
       />
     }
   >
+    {/* Expanded: keep leading/trailing/center empty and put the full
+        row in the bottom region. Putting it in the center made the
+        island stretch horizontally with dead space on the right. */}
+    <LiveActivityUIExpandedLeading>
+      <EmptyView />
+    </LiveActivityUIExpandedLeading>
+    <LiveActivityUIExpandedTrailing>
+      <EmptyView />
+    </LiveActivityUIExpandedTrailing>
     <LiveActivityUIExpandedCenter>
-      <ContentView {...state} />
+      <EmptyView />
     </LiveActivityUIExpandedCenter>
+    <LiveActivityUIExpandedBottom>
+      <ContentView {...state} />
+    </LiveActivityUIExpandedBottom>
   </LiveActivityUI>
 )
 

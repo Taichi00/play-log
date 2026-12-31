@@ -57,6 +57,7 @@ import {
   PlayLogSettings,
   Post,
   Session,
+  INTENT_DIAG_KEY,
   TIMER_CHANGED_KEY,
   TIMER_TOGGLE_REQUEST_KEY,
   activeElapsedSec,
@@ -78,10 +79,12 @@ import {
   prepareLiveActivityCover,
   parseBackup,
   platformDisplayName,
+  readLiveTimerMirror,
   saveData,
   sortGames,
   toggledActive,
   uid,
+  writeLiveTimerMirror,
 } from "./core"
 import {
   CoverCandidate,
@@ -270,6 +273,7 @@ function App() {
   const intentReadyRef = useRef(false)
   const lastTimerChangedRef = useRef(0)
   const lastToggleRequestRef = useRef(0)
+  const lastMirrorUpdatedRef = useRef(0)
 
   useEffect(() => {
     void (async () => {
@@ -287,7 +291,24 @@ function App() {
         const requestedAt =
           Storage.get(TIMER_TOGGLE_REQUEST_KEY, { shared: true }) || 0
         lastToggleRequestRef.current = requestedAt
+        // Reconcile a pause/resume tap the intent applied to the
+        // App Group mirror while the app was closed.
+        const mirror = await readLiveTimerMirror()
+        if (mirror) lastMirrorUpdatedRef.current = mirror.updatedAt
         if (
+          mirror &&
+          mirror.source === "intent" &&
+          mirror.active &&
+          loadedData.active &&
+          mirror.active.id === loadedData.active.id &&
+          (mirror.active.runningSince !== loadedData.active.runningSince ||
+            mirror.active.accumulatedSec !==
+              loadedData.active.accumulatedSec)
+        ) {
+          const next: PlayLogData = { ...loadedData, active: mirror.active }
+          update(next)
+          void syncLiveActivity(next, true)
+        } else if (
           requestedAt > 0 &&
           loadedData.active &&
           requestedAt > loadedData.active.startedAt
@@ -341,6 +362,25 @@ function App() {
         if (changedAt > lastTimerChangedRef.current) {
           lastTimerChangedRef.current = changedAt
           void (async () => {
+            // The intent toggled the App Group mirror; apply it to
+            // the real data. (v0.7.0 intents wrote playlog.json
+            // directly, so fall back to reloading the file.)
+            const mirror = await readLiveTimerMirror()
+            const current = dataRef.current
+            if (
+              mirror &&
+              mirror.source === "intent" &&
+              mirror.updatedAt > lastMirrorUpdatedRef.current &&
+              mirror.active &&
+              current.active &&
+              mirror.active.id === current.active.id
+            ) {
+              lastMirrorUpdatedRef.current = mirror.updatedAt
+              const next: PlayLogData = { ...current, active: mirror.active }
+              update(next)
+              void syncLiveActivity(next, true)
+              return
+            }
             const fresh = await loadData()
             dataRef.current = fresh
             dataObs.setValue(fresh)
@@ -471,7 +511,10 @@ function App() {
       paused: isPaused(d.active),
       elapsedText: fmtClock(elapsed),
       fromMs,
-      toMs: fromMs + 7 * 24 * 3600 * 1000,
+      // 24h cap: a longer interval makes TimerIntervalLabel reserve
+      // width for e.g. "167:59:59", leaving a blank gap after the
+      // actual elapsed time in the Dynamic Island.
+      toMs: fromMs + 24 * 3600 * 1000,
       coverPath,
     }
   }
@@ -488,6 +531,21 @@ function App() {
       ? await prepareLiveActivityCover(activeGame)
       : null
     const state = playState(d, cover)
+    // Mirror the timer into the App Group container so the Live
+    // Activity pause/resume intent can toggle it without reaching
+    // app Documents (see core.ts / app_intents.tsx).
+    try {
+      await writeLiveTimerMirror({
+        active: d.active,
+        title: state ? state.title : "",
+        platform: state ? state.platform : "",
+        coverPath: cover,
+        updatedAt: Date.now(),
+        source: "app",
+      })
+    } catch (e) {
+      // Mirror is best-effort; the intent falls back to a request.
+    }
     try {
       if (!state) {
         if (activityRef.current) {
@@ -3229,6 +3287,16 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
   const [coverDiag, setCoverDiag] = useState(getLiveActivityCoverDiag())
+  const [intentDiag, setIntentDiag] = useState(() => {
+    try {
+      return (
+        Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
+        "未実行（Live Activityのボタンを押すと記録）"
+      )
+    } catch (e) {
+      return "取得不可"
+    }
+  })
 
   async function testLiveActivityCover() {
     const game =
@@ -3240,6 +3308,14 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
     }
     await prepareLiveActivityCover(game)
     setCoverDiag(getLiveActivityCoverDiag())
+    try {
+      setIntentDiag(
+        Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
+          "未実行（Live Activityのボタンを押すと記録）"
+      )
+    } catch (e) {
+      // Keep the previous diagnostic.
+    }
   }
 
   async function exportBackup() {
@@ -3435,6 +3511,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
           }
         >
           <Text font={13}>Live Activityカバー: {coverDiag}</Text>
+          <Text font={13}>一時停止ボタン: {intentDiag}</Text>
           <Button
             title="カバー準備をテスト"
             systemImage="photo"
@@ -3444,7 +3521,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.7.0</Text>
+            <Text>0.7.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

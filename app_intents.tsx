@@ -1,104 +1,138 @@
 // PlayLog App Intents: pause/resume button on the Live Activity.
 //
-// The intent runs in the "app_intents" environment (possibly while the
-// main script is not running and the phone is locked), so it does the
-// whole job itself:
-//   1. Re-read playlog.json, toggle only the active timer, write back.
-//      The parsed object is preserved as-is apart from `active`, so
-//      unknown/future fields survive.
-//   2. Tell the main app via shared Storage that the data changed, so
-//      an open app reloads instead of overwriting with stale state.
-//   3. Update the Live Activity UI immediately.
-// If the data file cannot be read/written from this environment, it
-// falls back to leaving a toggle request (with the tap timestamp) in
-// shared Storage; the main app applies it when it next runs/polls,
-// using the tap time so elapsed time stays correct.
+// IMPORTANT: this file is deliberately self-contained (no local
+// imports), mirroring KaraokeRecorder's app_intents.tsx whose stop
+// button works on device. v0.7.0 imported ./core and wrote
+// Documents/playlog.json directly; on device the button did nothing
+// (the intent environment cannot be assumed to resolve local modules
+// the same way, nor to reach the app Documents directory).
+//
+// Instead, the app mirrors the active timer into the App Group
+// container (playlog-live-timer.json, see core.ts). This intent:
+//   1. records a diagnostic in shared Storage immediately, so
+//      Settings can show whether perform even ran;
+//   2. toggles the mirrored timer and writes it back;
+//   3. updates the Live Activity UI right away;
+//   4. notifies the main app via shared Storage so it reconciles
+//      playlog.json from the mirror on launch / poll.
+// If the mirror is missing/unreadable (e.g. an activity started
+// before v0.7.1), it falls back to a toggle request in shared
+// Storage, applied by the app at the tap timestamp.
 
-import { AppIntentManager, AppIntentProtocol, LiveActivity } from "scripting"
-import {
-  TIMER_CHANGED_KEY,
-  TIMER_TOGGLE_REQUEST_KEY,
-  activeElapsedSec,
-  dataFile,
-  fmtClock,
-  isPaused,
-  platformDisplayName,
-  prepareLiveActivityCover,
-  toggledActive,
-} from "./core"
+import { AppIntentManager, AppIntentProtocol, LiveActivity, Path } from "scripting"
 
 declare const FileManager: any
 declare const Storage: any
 
+// Duplicated from core.ts on purpose (self-contained file, see above).
+const TIMER_CHANGED_KEY = "playlogTimerChangedAt"
+const TIMER_TOGGLE_REQUEST_KEY = "playlogTimerToggleRequestedAt"
+const INTENT_DIAG_KEY = "playlogIntentDiag"
+const LIVE_TIMER_FILE = "playlog-live-timer.json"
+
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = s % 60
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m)
+  return `${h > 0 ? `${h}:` : ""}${mm}:${String(ss).padStart(2, "0")}`
+}
+
+function diag(message: string) {
+  try {
+    Storage.set(INTENT_DIAG_KEY, `${new Date().toISOString()} ${message}`, {
+      shared: true,
+    })
+  } catch (e) {
+    // Diagnostics must never break the toggle itself.
+  }
+}
+
 export const TogglePlayPauseIntent = AppIntentManager.register({
   name: "TogglePlayPauseIntent",
-  // LiveActivityIntent: modifies a Live Activity; runs without
-  // unlocking / opening the app (same family as KaraokeRecorder's
-  // recording stop button, which uses its audio equivalent).
   protocol: AppIntentProtocol.LiveActivityIntent,
   perform: async () => {
     const now = Date.now()
-    let data: any
+    diag("実行開始")
+    const trail: string[] = []
+    let mirrorWritten = false
     try {
-      const raw = await FileManager.readAsString(dataFile())
-      data = JSON.parse(raw)
-      if (!data || !data.active) return // not playing: do nothing
-      data.active = toggledActive(data.active, now)
-      await FileManager.writeAsString(
-        dataFile(),
-        JSON.stringify(data, null, 2)
-      )
-    } catch (e) {
-      // Could not touch the data file from here; ask the main app.
-      try {
+      const dir = FileManager.appGroupDocumentsDirectory
+      if (!dir) throw new Error("appGroupDocumentsDirectoryが空")
+      const file = Path.join(dir, LIVE_TIMER_FILE)
+      const raw = await FileManager.readAsString(file)
+      const mirror = JSON.parse(raw)
+      if (!mirror || !mirror.active) {
+        diag("ミラーに計測中タイマーなし→依頼フラグ")
         Storage.set(TIMER_TOGGLE_REQUEST_KEY, now, { shared: true })
-      } catch (e2) {
-        // Nothing else we can do.
+        return
       }
-      return
-    }
-
-    try {
+      trail.push("ミラー読込OK")
+      const active = mirror.active
+      if (active.runningSince == null) {
+        active.runningSince = now
+      } else {
+        active.accumulatedSec =
+          active.accumulatedSec +
+          Math.max(0, (now - active.runningSince) / 1000)
+        active.runningSince = null
+      }
+      mirror.updatedAt = now
+      mirror.source = "intent"
+      await FileManager.writeAsString(file, JSON.stringify(mirror))
+      mirrorWritten = true
+      trail.push("ミラー書込OK")
       Storage.set(TIMER_CHANGED_KEY, now, { shared: true })
-    } catch (e) {
-      // Main app will still see fresh data on next launch.
-    }
 
-    // Refresh the Live Activity right away. Best-effort: if this
-    // fails, the data is already correct and the main app re-syncs
-    // the activity on its next poll/launch.
-    try {
-      const game = Array.isArray(data.games)
-        ? data.games.find((g: any) => g && g.id === data.active.gameId)
-        : undefined
-      if (!game) return
-      const elapsed = activeElapsedSec(data.active, now)
+      const paused = active.runningSince == null
+      const elapsed =
+        active.accumulatedSec +
+        (paused ? 0 : Math.max(0, (now - active.runningSince) / 1000))
       const fromMs = now - elapsed * 1000
-      const coverPath = await prepareLiveActivityCover(game)
       const state = {
-        title: game.title,
-        platform: platformDisplayName(game.platform),
-        paused: isPaused(data.active),
+        title: mirror.title || "",
+        platform: mirror.platform || "",
+        paused,
         elapsedText: fmtClock(elapsed),
         fromMs,
-        toMs: fromMs + 7 * 24 * 3600 * 1000,
-        coverPath,
+        toMs: fromMs + 24 * 3600 * 1000,
+        coverPath: mirror.coverPath ?? null,
       }
       const LA: any = LiveActivity as any
+      let updated = 0
       if (LA && LA.getAllActivities && LA.from) {
         const activities = await LA.getAllActivities()
+        trail.push(`activities=${(activities || []).length}`)
         for (const act of activities || []) {
           if (!act || !act.id) continue
           if (act.state && act.state !== "active" && act.state !== "stale") {
             continue
           }
-          // Skip other scripts' activities when the name is exposed.
           if (act.name && act.name !== "PlayLiveActivity") continue
           await LA.from(act.id, "PlayLiveActivity").update(state)
+          updated++
+        }
+      } else {
+        trail.push("LiveActivity.from不可")
+      }
+      diag(
+        `成功: ${paused ? "一時停止" : "再開"} / LA更新${updated}件 [${trail.join(" / ")}]`
+      )
+    } catch (e: any) {
+      // Only fall back to a toggle request if the mirror was not
+      // written; otherwise the app reconciles from the mirror and a
+      // request would toggle a second time.
+      diag(
+        `失敗: ${e && e.message ? e.message : String(e)} [${trail.join(" / ")}]${mirrorWritten ? "" : "→依頼フラグ"}`
+      )
+      if (!mirrorWritten) {
+        try {
+          Storage.set(TIMER_TOGGLE_REQUEST_KEY, now, { shared: true })
+        } catch (e2) {
+          // Nothing else we can do.
         }
       }
-    } catch (e) {
-      // Ignore; see above.
     }
   },
 })
