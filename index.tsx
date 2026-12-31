@@ -1009,10 +1009,13 @@ function PlayingSheet({
         }}
       >
         <Section>
-          <VStack
-            spacing={22}
+          {/* 本体は1行レイアウト(カバー/タイトル等/再生・一時停止ボタン)。
+              40%シートにスクロールなしで余裕を持って収めるため、
+              下ピルは置かず高さはカバー136+上下padding64=200ptに抑える */}
+          <HStack
+            spacing={12}
             frame={{ maxWidth: "infinity" }}
-            padding={{ top: 28, bottom: 28 }}
+            padding={{ top: 32, bottom: 32 }}
             listRowSeparator="hidden"
             opacity={contentOpacity}
             animation={{
@@ -1022,61 +1025,58 @@ function PlayingSheet({
               value: contentOpacity,
             }}
           >
-            <HStack spacing={14}>
-              {game ? (
-                <CoverImage game={game} width={102} height={136} cornerRadius={12} />
-              ) : null}
-              {/* 右カラムは幅固定: タイマーの桁数やタイトル長で
-                  カバーやピルの位置が跳ねないようにする */}
-              <VStack
-                alignment="leading"
-                spacing={6}
-                frame={{ width: 230, alignment: "leading" }}
+            {game ? (
+              <CoverImage game={game} width={102} height={136} cornerRadius={12} />
+            ) : null}
+            {/* 中央カラムは幅固定: タイマーの桁数やタイトル長で
+                カバーやボタンの位置が跳ねないようにする。
+                幅162は38pt等幅で「1:00:00」が収まる幅 */}
+            <VStack
+              alignment="leading"
+              spacing={6}
+              frame={{ width: 162, alignment: "leading" }}
+            >
+              {/* タイトルは2行分の高さを常時確保(短くても同じ高さ、
+                  長すぎる場合は末尾省略) */}
+              <Text
+                font={18}
+                fontWeight="bold"
+                lineLimit={2}
+                frame={{ height: 46, alignment: "topLeading" }}
               >
-                {/* タイトルは2行分の高さを常時確保(短くても同じ高さ、
-                    長すぎる場合は末尾省略) */}
-                <Text
-                  font={19}
-                  fontWeight="bold"
-                  lineLimit={2}
-                  frame={{ height: 50, alignment: "topLeading" }}
-                >
-                  {game ? game.title : ""}
-                </Text>
-                <HStack spacing={8} frame={{ height: 20, alignment: "leading" }}>
-                  {game ? <PlatformBadge platform={game.platform} /> : null}
-                </HStack>
-                {/* 一時停止中はタイマーをグレーにして状態を示す */}
-                <Text
-                  font={42}
-                  fontWeight="semibold"
-                  monospaced
-                  foregroundStyle={paused ? "secondaryLabel" : "label"}
-                >
-                  {fmtClock(activeElapsedSec(active, ctx.now))}
-                </Text>
-              </VStack>
-            </HStack>
-            {paused ? (
-              <PillButton
-                title="再開"
-                systemImage="play.fill"
-                action={ctx.resumeTimer}
-                bg="rgba(120,120,128,0.16)"
-                fg="label"
-                minWidth={150}
+                {game ? game.title : ""}
+              </Text>
+              <HStack spacing={8} frame={{ height: 20, alignment: "leading" }}>
+                {game ? <PlatformBadge platform={game.platform} /> : null}
+              </HStack>
+              {/* 一時停止中はタイマーをグレーにして状態を示す */}
+              <Text
+                font={38}
+                fontWeight="semibold"
+                monospaced
+                lineLimit={1}
+                foregroundStyle={paused ? "secondaryLabel" : "label"}
+              >
+                {fmtClock(activeElapsedSec(active, ctx.now))}
+              </Text>
+            </VStack>
+            {/* 再生/一時停止は右端の丸アイコンボタンのみ。
+                当たり判定は52pt四方全体(contentShape+onTapGesture) */}
+            <ZStack
+              frame={{ width: 52, height: 52 }}
+              background="rgba(120,120,128,0.16)"
+              clipShape={{ type: "rect", cornerRadius: 999 }}
+              contentShape={{ type: "rect", cornerRadius: 999 }}
+              onTapGesture={paused ? ctx.resumeTimer : ctx.pauseTimer}
+            >
+              <Image
+                systemName={paused ? "play.fill" : "pause.fill"}
+                font={20}
+                foregroundStyle="label"
+                offset={paused ? { x: 2, y: 0 } : undefined}
               />
-            ) : (
-              <PillButton
-                title="一時停止"
-                systemImage="pause.fill"
-                action={ctx.pauseTimer}
-                bg="rgba(120,120,128,0.16)"
-                fg="label"
-                minWidth={150}
-              />
-            )}
-          </VStack>
+            </ZStack>
+          </HStack>
         </Section>
       </List>
     </NavigationStack>
