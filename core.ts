@@ -124,45 +124,112 @@ export function coverPath(game: Game): string | null {
 // write a small thumbnail instead (108x144 = 3x the 36x48 display size),
 // re-encoded as JPEG so the extension and the actual format always match.
 //
-// The file name carries a format version ("v2") plus a hash of the cover
-// reference, so stale full-size copies from v0.6.2 are never reused and
-// changing the cover produces a new path (no stale image cache). The
-// thumbnail is verified (exists, non-empty, decodable) before returning
-// its path; any failure returns null and the activity shows the fallback
-// icon instead of a gray box.
+// The file name carries a format version ("v3") plus a hash of the cover
+// reference, so stale copies from earlier versions are never reused and
+// changing the cover produces a new path (no stale image cache).
+//
+// v0.6.3's thumbnail path silently returned null on device (fallback icon
+// shown), so every stage now records its outcome in a diagnostic string
+// surfaced in Settings, and preparation falls back in stages:
+// thumbnail -> plain copy of the original -> null (fallback icon).
+// A gray placeholder box is never handed to the activity.
+let liveActivityCoverDiag = "未実行（プレイ開始か設定のテストで実行）"
+
+export function getLiveActivityCoverDiag(): string {
+  return liveActivityCoverDiag
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 export async function prepareLiveActivityCover(
   game: Game
 ): Promise<string | null> {
-  const src = coverPath(game)
-  if (!src) return null
-  try {
-    const groupDir = FileManager.appGroupDocumentsDirectory
-    if (!groupDir) return null
-    if (!(await FileManager.exists(src))) return null
-    const ref = `${game.coverFile}|${game.coverUrl ?? ""}`
-    let hash = 0
-    for (let i = 0; i < ref.length; i++) {
-      hash = (hash * 31 + ref.charCodeAt(i)) >>> 0
-    }
-    // Directly in the App Group root, matching the docs example path.
-    const dest = Path.join(
-      groupDir,
-      `playlog-live-cover-v2-${game.id}-${hash.toString(36)}.jpg`
-    )
-    if (!(await FileManager.exists(dest))) {
-      const image = UIImage.fromFile(src)
-      if (!image) return null
-      const thumb = image.preparingThumbnail({ width: 108, height: 144 })
-      const data = (thumb ?? image).toJPEGData(0.8)
-      if (!data) return null
-      await FileManager.writeAsData(dest, data)
-    }
-    const stat = await FileManager.stat(dest)
-    if (!stat || stat.type !== "file" || !(stat.size > 0)) return null
-    if (!UIImage.fromFile(dest)) return null
-    return dest
-  } catch (e) {
+  const trail: string[] = []
+  const fail = (stage: string): null => {
+    liveActivityCoverDiag = `失敗: ${stage} [${trail.join(" / ")}]`
     return null
+  }
+  const src = coverPath(game)
+  if (!src) return fail("coverFileなし")
+  let groupDir = ""
+  try {
+    groupDir = FileManager.appGroupDocumentsDirectory
+  } catch (e) {
+    return fail(`appGroupDocumentsDirectory例外: ${errText(e)}`)
+  }
+  if (!groupDir) return fail("appGroupDocumentsDirectoryが空")
+  trail.push(`groupDir=${groupDir}`)
+  try {
+    if (!(await FileManager.exists(src))) return fail(`元カバー不在: ${src}`)
+    trail.push("元カバーあり")
+  } catch (e) {
+    return fail(`exists(src)例外: ${errText(e)}`)
+  }
+  const ref = `${game.coverFile}|${game.coverUrl ?? ""}`
+  let hash = 0
+  for (let i = 0; i < ref.length; i++) {
+    hash = (hash * 31 + ref.charCodeAt(i)) >>> 0
+  }
+  const base = `playlog-live-cover-v3-${game.id}-${hash.toString(36)}`
+  // Directly in the App Group root, matching the docs example path.
+  const thumbDest = Path.join(groupDir, `${base}.jpg`)
+  const copyDest = Path.join(groupDir, `${base}-orig.jpg`)
+
+  // Verify a prepared file: must exist, be a non-empty file, and decode.
+  // Returns a size description on success, or the failing stage name.
+  async function verify(dest: string): Promise<string> {
+    const stat = await FileManager.stat(dest)
+    if (!stat) return "stat=null"
+    if (stat.type !== "file") return `stat.type=${stat.type}`
+    if (!(stat.size > 0)) return `stat.size=${stat.size}`
+    if (!UIImage.fromFile(dest)) return "再デコード失敗"
+    return `${stat.size} bytes`
+  }
+
+  // Stage 1: thumbnail re-encoded as JPEG.
+  try {
+    if (await FileManager.exists(thumbDest)) {
+      trail.push("サムネイル既存")
+    } else {
+      const image = UIImage.fromFile(src)
+      if (!image) throw new Error("UIImage.fromFile(src)=null")
+      trail.push("fromFile(src) OK")
+      const thumb = image.preparingThumbnail({ width: 108, height: 144 })
+      trail.push(thumb ? "preparingThumbnail OK" : "preparingThumbnail=null(元画像で続行)")
+      const data = (thumb ?? image).toJPEGData(0.8)
+      if (!data) throw new Error("toJPEGData=null")
+      trail.push("toJPEGData OK")
+      await FileManager.writeAsData(thumbDest, data)
+      trail.push("writeAsData OK")
+    }
+    const v = await verify(thumbDest)
+    if (v.endsWith("bytes")) {
+      liveActivityCoverDiag = `成功: サムネイル ${v} [${trail.join(" / ")}]`
+      return thumbDest
+    }
+    trail.push(`サムネイル検証失敗: ${v}`)
+  } catch (e) {
+    trail.push(`サムネイル失敗: ${errText(e)}`)
+  }
+
+  // Stage 2: plain copy of the original cover file.
+  try {
+    if (!(await FileManager.exists(copyDest))) {
+      await FileManager.copyFile(src, copyDest)
+      trail.push("copyFile OK")
+    } else {
+      trail.push("コピー既存")
+    }
+    const v = await verify(copyDest)
+    if (v.endsWith("bytes")) {
+      liveActivityCoverDiag = `成功: 元画像コピー ${v} [${trail.join(" / ")}]`
+      return copyDest
+    }
+    return fail(`コピー検証失敗: ${v}`)
+  } catch (e) {
+    return fail(`copyFile失敗: ${errText(e)}`)
   }
 }
 

@@ -67,6 +67,7 @@ import {
   fmtDuration,
   fmtTimeToBeat,
   gameLastPlayedAt,
+  getLiveActivityCoverDiag,
   gameTotalSec,
   genreLabel,
   isPaused,
@@ -3161,6 +3162,19 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
   const [clientSecret, setClientSecret] = useState(initial.clientSecret)
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
+  const [coverDiag, setCoverDiag] = useState(getLiveActivityCoverDiag())
+
+  async function testLiveActivityCover() {
+    const game =
+      ctx.data.games.find((g) => g.id === ctx.data.active?.gameId) ??
+      ctx.data.games.find((g) => g.coverFile)
+    if (!game) {
+      setCoverDiag("テスト対象なし（カバー付きゲームが未登録）")
+      return
+    }
+    await prepareLiveActivityCover(game)
+    setCoverDiag(getLiveActivityCoverDiag())
+  }
 
   async function exportBackup() {
     if (busy) return
@@ -3346,9 +3360,25 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
           ) : null}
         </Section>
 
+        <Section
+          header={<Text>診断</Text>}
+          footer={
+            <Text>
+              Live Activityにカバー画像を出す準備の結果です。プレイ開始時か、下のテストで更新されます。
+            </Text>
+          }
+        >
+          <Text font={13}>Live Activityカバー: {coverDiag}</Text>
+          <Button
+            title="カバー準備をテスト"
+            systemImage="photo"
+            action={() => void testLiveActivityCover()}
+          />
+        </Section>
+
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.6.3</Text>
+            <Text>0.6.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
