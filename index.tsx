@@ -38,6 +38,7 @@ import {
   TextField,
   Toolbar,
   ToolbarItem,
+  ToolbarSpacer,
   VStack,
   ZStack,
   DatePicker,
@@ -49,6 +50,7 @@ import {
 import {
   ActiveTimer,
   Game,
+  GameSort,
   PLATFORM_PRESETS,
   Period,
   PlayLogData,
@@ -64,11 +66,13 @@ import {
   fmtDuration,
   gameLastPlayedAt,
   gameTotalSec,
+  genreLabel,
   isPaused,
   loadData,
   makeBackup,
   parseBackup,
   saveData,
+  sortGames,
   uid,
 } from "./core"
 import {
@@ -77,6 +81,7 @@ import {
   clearCredentials,
   downloadCover,
   fetchCoverCandidates,
+  fetchGenresForGames,
   getCredentials,
   hasCredentials,
   hiResCoverUrl,
@@ -246,6 +251,7 @@ function App() {
       setLoaded(true)
       if (loadedData.active) void syncLiveActivity(loadedData, true)
       void migrateCoversToHiRes()
+      void backfillGenres()
     })()
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
@@ -282,6 +288,35 @@ function App() {
         upgraded.has(g.id) ? { ...g, ...upgraded.get(g.id) } : g
       ),
     })
+  }
+
+  // One-time backfill (v0.4.0): games registered before genre support
+  // have genres === undefined. Fetch them from IGDB by igdbId; a
+  // successful fetch always writes an array (possibly empty), so each
+  // game is only fetched once. Failures leave genres undefined and are
+  // retried on the next launch. Manual games (no igdbId) are skipped.
+  async function backfillGenres() {
+    if (!hasCredentials()) return
+    const targets = dataRef.current.games.filter(
+      (g) => g.igdbId != null && g.genres === undefined
+    )
+    if (!targets.length) return
+    try {
+      const fetched = await fetchGenresForGames(
+        targets.map((g) => g.igdbId!)
+      )
+      const current = dataRef.current
+      update({
+        ...current,
+        games: current.games.map((g) =>
+          g.igdbId != null && g.genres === undefined && fetched.has(g.igdbId)
+            ? { ...g, genres: fetched.get(g.igdbId) }
+            : g
+        ),
+      })
+    } catch (e) {
+      // best-effort; retried next launch
+    }
   }
 
   function playState(d: PlayLogData): PlayState | null {
@@ -638,13 +673,22 @@ function CoverImage({
   return placeholder
 }
 
-function PlatformBadge({ platform }: { platform: string }) {
+function PlatformBadge({
+  platform,
+  small = false,
+}: {
+  platform: string
+  small?: boolean
+}) {
   return (
     <Text
-      font={11}
+      font={small ? 9 : 11}
       fontWeight="semibold"
       foregroundStyle="white"
-      padding={{ horizontal: 7, vertical: 3 }}
+      lineLimit={1}
+      padding={
+        small ? { horizontal: 5, vertical: 2 } : { horizontal: 7, vertical: 3 }
+      }
       background={ACCENT}
       clipShape="capsule"
     >
@@ -1093,96 +1137,535 @@ function GamesTab({ ctx }: { ctx: Ctx }) {
   )
 }
 
+// ---------- game filtering / sorting / grid ----------
+
+type FilterKind = "platform" | "genre"
+
+const GAME_SORT_OPTIONS: { value: GameSort; title: string }[] = [
+  { value: "recent", title: "最近遊んだ順" },
+  { value: "playtime", title: "プレイ時間順" },
+  { value: "title", title: "タイトル順" },
+  { value: "registered", title: "登録順" },
+]
+
+function gameSortOf(data: PlayLogData): GameSort {
+  return data.settings?.gameSort ?? "recent"
+}
+
+function gameViewModeOf(data: PlayLogData): "list" | "grid" {
+  return data.settings?.gameViewMode ?? "list"
+}
+
+function setGameSort(ctx: Ctx, sort: GameSort) {
+  ctx.update({
+    ...ctx.data,
+    settings: { ...ctx.data.settings, gameSort: sort },
+  })
+}
+
+function toggleGameViewMode(ctx: Ctx) {
+  ctx.update({
+    ...ctx.data,
+    settings: {
+      ...ctx.data.settings,
+      gameViewMode: gameViewModeOf(ctx.data) === "grid" ? "list" : "grid",
+    },
+  })
+}
+
+// Sort menu + list/grid toggle (+ add button on the main games page).
+// Same shape as KaraokeRecorder's library toolbar.
+function gamesToolbar(ctx: Ctx, onAdd?: () => void) {
+  const sort = gameSortOf(ctx.data)
+  const grid = gameViewModeOf(ctx.data) === "grid"
+  const sortItem = (
+    <ToolbarItem placement="topBarTrailing">
+      <Menu title="" systemImage="arrow.up.arrow.down">
+        {GAME_SORT_OPTIONS.map((option) => (
+          <Button
+            key={option.value}
+            title={`${option.title}${sort === option.value ? "  ✓" : ""}`}
+            action={() => setGameSort(ctx, option.value)}
+          />
+        ))}
+      </Menu>
+    </ToolbarItem>
+  )
+  const viewItem = (
+    <ToolbarItem placement="topBarTrailing">
+      <Button
+        title=""
+        systemImage={grid ? "list.bullet" : "square.grid.2x2"}
+        action={() => toggleGameViewMode(ctx)}
+      />
+    </ToolbarItem>
+  )
+  if (!onAdd) {
+    return (
+      <Toolbar>
+        {sortItem}
+        <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
+        {viewItem}
+      </Toolbar>
+    )
+  }
+  return (
+    <Toolbar>
+      {sortItem}
+      <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
+      {viewItem}
+      <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
+      <ToolbarItem placement="topBarTrailing">
+        <Button title="" systemImage="plus" action={onAdd} />
+      </ToolbarItem>
+    </Toolbar>
+  )
+}
+
+function GameRow({
+  ctx,
+  game,
+  namespace,
+}: {
+  ctx: Ctx
+  game: Game
+  namespace?: any
+}) {
+  const { data } = ctx
+  return (
+    <NavigationLink
+      destination={
+        <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
+      }
+    >
+      <HStack spacing={12}>
+        <ZStack
+          matchedTransitionSource={
+            namespace ? { id: game.id, namespace } : undefined
+          }
+        >
+          <CoverImage game={game} width={44} height={58} />
+        </ZStack>
+        <VStack alignment="leading" spacing={4}>
+          <Text fontWeight="semibold" lineLimit={2}>
+            {game.title}
+          </Text>
+          <HStack spacing={6}>
+            <PlatformBadge platform={game.platform} />
+            <Text font={12} foregroundStyle="secondaryLabel">
+              累計{fmtDuration(gameTotalSec(data, game.id))}
+            </Text>
+          </HStack>
+        </VStack>
+        <Spacer />
+        {data.active && data.active.gameId === game.id ? (
+          <Text font={13} foregroundStyle="systemGreen">
+            プレイ中
+          </Text>
+        ) : null}
+      </HStack>
+    </NavigationLink>
+  )
+}
+
+function GameGrid({
+  ctx,
+  games,
+  namespace,
+}: {
+  ctx: Ctx
+  games: Game[]
+  namespace?: any
+}) {
+  const { data } = ctx
+  return (
+    <LazyVGrid
+      spacing={16}
+      columns={[
+        { size: { type: "flexible" } },
+        { size: { type: "flexible" } },
+        { size: { type: "flexible" } },
+      ]}
+    >
+      {games.map((game) => (
+        <NavigationLink
+          key={game.id}
+          destination={
+            <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
+          }
+        >
+          <VStack
+            alignment="leading"
+            spacing={6}
+            frame={{ width: 104 }}
+            contentShape={{ type: "rect", cornerRadius: 10 }}
+          >
+            <ZStack
+              alignment="topTrailing"
+              matchedTransitionSource={
+                namespace ? { id: game.id, namespace } : undefined
+              }
+            >
+              <CoverImage game={game} width={104} height={139} cornerRadius={10} />
+              {data.active && data.active.gameId === game.id ? (
+                <Text
+                  font={9}
+                  fontWeight="bold"
+                  foregroundStyle="white"
+                  padding={{ horizontal: 6, vertical: 2 }}
+                  background="systemGreen"
+                  clipShape="capsule"
+                >
+                  プレイ中
+                </Text>
+              ) : null}
+            </ZStack>
+            <Text
+              font={13}
+              fontWeight="semibold"
+              foregroundStyle="label"
+              lineLimit={2}
+              frame={{ width: 104, height: 34, alignment: "topLeading" }}
+            >
+              {game.title}
+            </Text>
+            <PlatformBadge platform={game.platform} small />
+          </VStack>
+        </NavigationLink>
+      ))}
+    </LazyVGrid>
+  )
+}
+
+// value === null means "no genre" (manual entries / not yet fetched /
+// IGDB has none). Platforms always have a value.
+type FilterValue = { value: string | null; label: string; count: number }
+
+function filterValues(data: PlayLogData, kind: FilterKind): FilterValue[] {
+  const counts = new Map<string, number>()
+  let noneCount = 0
+  for (const game of data.games) {
+    if (kind === "platform") {
+      counts.set(game.platform, (counts.get(game.platform) || 0) + 1)
+    } else if (game.genres && game.genres.length) {
+      for (const name of game.genres) {
+        counts.set(name, (counts.get(name) || 0) + 1)
+      }
+    } else {
+      noneCount++
+    }
+  }
+  const values: FilterValue[] = Array.from(counts.entries()).map(
+    ([value, count]) => ({
+      value,
+      label: kind === "genre" ? genreLabel(value) : value,
+      count,
+    })
+  )
+  if (kind === "platform") {
+    const presetIndex = (name: string) => {
+      const i = PLATFORM_PRESETS.indexOf(name)
+      return i === -1 ? PLATFORM_PRESETS.length : i
+    }
+    values.sort(
+      (a, b) =>
+        presetIndex(a.value!) - presetIndex(b.value!) ||
+        a.label.localeCompare(b.label, "ja")
+    )
+  } else {
+    values.sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label, "ja")
+    )
+    if (noneCount) {
+      values.push({ value: null, label: "ジャンルなし", count: noneCount })
+    }
+  }
+  return values
+}
+
+function gameMatchesFilter(
+  game: Game,
+  kind: FilterKind,
+  value: string | null
+): boolean {
+  if (kind === "platform") return game.platform === value
+  if (value === null) return !game.genres || !game.genres.length
+  return !!game.genres && game.genres.includes(value)
+}
+
+// "プラットフォーム" / "ジャンル" entry row at the top of the games
+// page, KaraokeRecorder artist-row style. In a List the NavigationLink
+// supplies its own chevron; in the grid page we draw one manually.
+function FilterEntryRow({
+  ctx,
+  namespace,
+  kind,
+  inList = false,
+}: {
+  ctx: Ctx
+  namespace?: any
+  kind: FilterKind
+  inList?: boolean
+}) {
+  const values = filterValues(ctx.data, kind)
+  return (
+    <NavigationLink
+      destination={
+        <FilterValuesPage ctx={ctx} namespace={namespace} kind={kind} />
+      }
+    >
+      <HStack
+        spacing={12}
+        frame={{ maxWidth: "infinity", alignment: "leading" }}
+        padding={inList ? undefined : { vertical: 10 }}
+        contentShape={{ type: "rect", cornerRadius: 0 }}
+      >
+        <Image
+          systemName={kind === "platform" ? "gamecontroller.fill" : "tag.fill"}
+          font={20}
+          foregroundStyle={kind === "platform" ? ACCENT : "systemOrange"}
+          frame={{ width: 28 }}
+        />
+        <Text foregroundStyle="label">
+          {kind === "platform" ? "プラットフォーム" : "ジャンル"}
+        </Text>
+        <Spacer />
+        <Text foregroundStyle="secondaryLabel">{String(values.length)}</Text>
+        {inList ? null : (
+          <Image
+            systemName="chevron.right"
+            font={13}
+            foregroundStyle="secondaryLabel"
+          />
+        )}
+      </HStack>
+    </NavigationLink>
+  )
+}
+
+function FilterValuesPage({
+  ctx,
+  namespace,
+  kind,
+}: {
+  ctx: Ctx
+  namespace?: any
+  kind: FilterKind
+}) {
+  const values = filterValues(ctx.data, kind)
+  return (
+    <List
+      listStyle="plain"
+      navigationTitle={kind === "platform" ? "プラットフォーム" : "ジャンル"}
+      safeAreaInset={miniPlayerInset(!!ctx.data.active)}
+    >
+      {values.length ? (
+        values.map((entry) => (
+          <NavigationLink
+            key={entry.value ?? "__none__"}
+            destination={
+              <FilteredGamesPage
+                ctx={ctx}
+                namespace={namespace}
+                kind={kind}
+                value={entry.value}
+                label={entry.label}
+              />
+            }
+          >
+            <HStack spacing={12}>
+              <Text>{entry.label}</Text>
+              <Spacer />
+              <Text foregroundStyle="secondaryLabel">
+                {`${entry.count}本`}
+              </Text>
+            </HStack>
+          </NavigationLink>
+        ))
+      ) : (
+        <Section>
+          <Text foregroundStyle="secondaryLabel">
+            {kind === "genre"
+              ? "ジャンル情報がまだありません。IGDB検索で登録すると自動で付きます。"
+              : "まだゲームが登録されていません。"}
+          </Text>
+        </Section>
+      )}
+    </List>
+  )
+}
+
+function FilteredGamesPage({
+  ctx,
+  namespace,
+  kind,
+  value,
+  label,
+}: {
+  ctx: Ctx
+  namespace?: any
+  kind: FilterKind
+  value: string | null
+  label: string
+}) {
+  const { data } = ctx
+  const games = sortGames(
+    data,
+    data.games.filter((g) => gameMatchesFilter(g, kind, value)),
+    gameSortOf(data)
+  )
+  if (gameViewModeOf(data) === "grid") {
+    return (
+      <ScrollView
+        navigationTitle={label}
+        safeAreaInset={miniPlayerInset(!!data.active)}
+        toolbar={gamesToolbar(ctx)}
+      >
+        <VStack spacing={16} padding={16} frame={{ maxWidth: "infinity" }}>
+          {games.length ? (
+            <GameGrid ctx={ctx} games={games} namespace={namespace} />
+          ) : (
+            <Text foregroundStyle="secondaryLabel">ゲームがありません</Text>
+          )}
+        </VStack>
+      </ScrollView>
+    )
+  }
+  return (
+    <List
+      listStyle="plain"
+      navigationTitle={label}
+      safeAreaInset={miniPlayerInset(!!data.active)}
+      toolbar={gamesToolbar(ctx)}
+    >
+      {games.length ? (
+        games.map((game) => (
+          <GameRow key={game.id} ctx={ctx} game={game} namespace={namespace} />
+        ))
+      ) : (
+        <Section>
+          <Text foregroundStyle="secondaryLabel">ゲームがありません</Text>
+        </Section>
+      )}
+    </List>
+  )
+}
+
 function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
   const { data } = ctx
   const [showAdd, setShowAdd] = useState(false)
   const [query, setQuery] = useState("")
-  const games = [...data.games]
-    .filter(
+  const q = query.trim().toLowerCase()
+  const games = sortGames(
+    data,
+    data.games.filter(
       (g) =>
-        !query.trim() ||
-        g.title.toLowerCase().includes(query.trim().toLowerCase()) ||
-        g.platform.toLowerCase().includes(query.trim().toLowerCase())
-    )
-    .sort(
-      (a, b) =>
-        (gameLastPlayedAt(data, b.id) || b.createdAt) -
-        (gameLastPlayedAt(data, a.id) || a.createdAt)
-    )
+        !q ||
+        g.title.toLowerCase().includes(q) ||
+        g.platform.toLowerCase().includes(q) ||
+        (g.genres || []).some(
+          (name) =>
+            name.toLowerCase().includes(q) ||
+            genreLabel(name).includes(query.trim())
+        )
+    ),
+    gameSortOf(data)
+  )
+  const searching = !!q
+  const emptyMessage = searching
+    ? "結果がありません"
+    : "まだゲームが登録されていません。右上の＋から追加しよう。"
+  const searchable = {
+    value: query,
+    onChanged: setQuery,
+    placement: "navigationBarDrawerAlwaysDisplay",
+    prompt: "タイトル・機種・ジャンルで検索",
+  }
+  const sheet = {
+    isPresented: showAdd,
+    onChanged: setShowAdd,
+    content: <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />,
+  }
 
   return (
     <NavigationStack>
-      <List
-        listStyle="plain"
-        navigationTitle="ゲーム"
-        safeAreaInset={miniPlayerInset(!!data.active)}
-        searchable={{
-          value: query,
-          onChanged: setQuery,
-          placement: "navigationBarDrawerAlwaysDisplay",
-          prompt: "タイトル・機種で検索",
-        }}
-        toolbar={{
-          topBarTrailing: (
-            <Button
-              title=""
-              systemImage="plus"
-              action={() => setShowAdd(true)}
-            />
-          ),
-        }}
-        sheet={{
-          isPresented: showAdd,
-          onChanged: setShowAdd,
-          content: (
-            <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />
-          ),
-        }}
-      >
-        {games.length ? (
-          games.map((game) => (
-            <NavigationLink
-              key={game.id}
-              destination={
-                <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
+      {gameViewModeOf(data) === "grid" ? (
+        <ScrollView
+          navigationTitle="ゲーム"
+          safeAreaInset={miniPlayerInset(!!data.active)}
+          searchable={searchable}
+          toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+          sheet={sheet}
+        >
+          <VStack spacing={16} padding={16} frame={{ maxWidth: "infinity" }}>
+            {!searching ? (
+              <VStack spacing={0} frame={{ maxWidth: "infinity" }}>
+                <FilterEntryRow ctx={ctx} namespace={namespace} kind="platform" />
+                <Rectangle
+                  fill="systemGray5"
+                  frame={{ maxWidth: "infinity", height: 1 }}
+                />
+                <FilterEntryRow ctx={ctx} namespace={namespace} kind="genre" />
+              </VStack>
+            ) : null}
+            {games.length ? (
+              <GameGrid ctx={ctx} games={games} namespace={namespace} />
+            ) : (
+              <Text foregroundStyle="secondaryLabel">{emptyMessage}</Text>
+            )}
+          </VStack>
+        </ScrollView>
+      ) : (
+        <List
+          listStyle="plain"
+          navigationTitle="ゲーム"
+          safeAreaInset={miniPlayerInset(!!data.active)}
+          searchable={searchable}
+          toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+          sheet={sheet}
+        >
+          {!searching ? (
+            <Section>
+              <FilterEntryRow
+                ctx={ctx}
+                namespace={namespace}
+                kind="platform"
+                inList
+              />
+              <FilterEntryRow
+                ctx={ctx}
+                namespace={namespace}
+                kind="genre"
+                inList
+              />
+            </Section>
+          ) : null}
+          {games.length ? (
+            <Section
+              header={
+                <HStack>
+                  <Text>{searching ? "検索結果" : "ゲーム"}</Text>
+                  <Spacer />
+                  <Text>{`${games.length}本`}</Text>
+                </HStack>
               }
             >
-              <HStack spacing={12}>
-                <ZStack
-                  matchedTransitionSource={
-                    namespace ? { id: game.id, namespace } : undefined
-                  }
-                >
-                  <CoverImage game={game} width={44} height={58} />
-                </ZStack>
-                <VStack alignment="leading" spacing={4}>
-                  <Text fontWeight="semibold" lineLimit={2}>
-                    {game.title}
-                  </Text>
-                  <HStack spacing={6}>
-                    <PlatformBadge platform={game.platform} />
-                    <Text font={12} foregroundStyle="secondaryLabel">
-                      累計{fmtDuration(gameTotalSec(data, game.id))}
-                    </Text>
-                  </HStack>
-                </VStack>
-                <Spacer />
-                {data.active && data.active.gameId === game.id ? (
-                  <Text font={13} foregroundStyle="systemGreen">
-                    プレイ中
-                  </Text>
-                ) : null}
-              </HStack>
-            </NavigationLink>
-          ))
-        ) : (
-          <Section>
-            <Text foregroundStyle="secondaryLabel">
-              まだゲームが登録されていません。右上の＋から追加しよう。
-            </Text>
-          </Section>
-        )}
-      </List>
+              {games.map((game) => (
+                <GameRow
+                  key={game.id}
+                  ctx={ctx}
+                  game={game}
+                  namespace={namespace}
+                />
+              ))}
+            </Section>
+          ) : (
+            <Section>
+              <Text foregroundStyle="secondaryLabel">{emptyMessage}</Text>
+            </Section>
+          )}
+        </List>
+      )}
     </NavigationStack>
   )
 }
@@ -1950,6 +2433,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         originalTitle: selected ? selected.originalTitle : undefined,
         platform: chosenPlatform,
         igdbId: selected ? selected.igdbId : undefined,
+        genres: selected ? selected.genres : undefined,
         coverUrl: selected ? selected.coverUrl : undefined,
         createdAt: Date.now(),
       }
@@ -2434,7 +2918,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.1.0</Text>
+            <Text>0.4.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

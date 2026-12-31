@@ -14,6 +14,10 @@ export type Game = {
   originalTitle?: string
   platform: string
   igdbId?: number
+  // IGDB genre names in English (e.g. "Role-playing (RPG)"), shown via
+  // genreLabel(). undefined = not fetched yet (pre-v0.4.0 registrations
+  // and manual entries); [] = fetched, IGDB has no genre for it.
+  genres?: string[]
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
   createdAt: number
@@ -47,11 +51,20 @@ export type ActiveTimer = {
   runningSince: number | null // epoch ms when the current segment started; null = paused
 }
 
+export type GameSort = "recent" | "playtime" | "title" | "registered"
+export type GameViewMode = "list" | "grid"
+
+export type PlayLogSettings = {
+  gameSort?: GameSort
+  gameViewMode?: GameViewMode
+}
+
 export type PlayLogData = {
   games: Game[]
   sessions: Session[]
   posts: Post[]
   active: ActiveTimer | null
+  settings?: PlayLogSettings
 }
 
 export const PLATFORM_PRESETS = [
@@ -110,6 +123,20 @@ function sanitize(raw: any): PlayLogData {
   }
   if (raw.active && raw.active.id && raw.active.gameId) {
     data.active = raw.active
+  }
+  if (raw.settings && typeof raw.settings === "object") {
+    const settings: PlayLogSettings = {}
+    if (
+      ["recent", "playtime", "title", "registered"].includes(
+        raw.settings.gameSort
+      )
+    ) {
+      settings.gameSort = raw.settings.gameSort
+    }
+    if (["list", "grid"].includes(raw.settings.gameViewMode)) {
+      settings.gameViewMode = raw.settings.gameViewMode
+    }
+    data.settings = settings
   }
   return data
 }
@@ -205,6 +232,99 @@ export function gameLastPlayedAt(
   const list = data.sessions.filter((s) => s.gameId === gameId)
   if (!list.length) return null
   return Math.max(...list.map((s) => s.startedAt))
+}
+
+// ---------- genres ----------
+
+// IGDB genre names are English; stored as-is so filtering identity is
+// stable, translated only for display. Unknown names pass through.
+const GENRE_LABELS: Record<string, string> = {
+  "Point-and-click": "ポイント＆クリック",
+  Fighting: "格闘",
+  Shooter: "シューター",
+  Music: "音楽",
+  Platform: "プラットフォーム",
+  Puzzle: "パズル",
+  Racing: "レーシング",
+  "Real Time Strategy (RTS)": "リアルタイムストラテジー",
+  "Role-playing (RPG)": "RPG",
+  Simulator: "シミュレーション",
+  Sport: "スポーツ",
+  Strategy: "ストラテジー",
+  "Turn-based strategy (TBS)": "ターン制ストラテジー",
+  Tactical: "タクティカル",
+  "Quiz/Trivia": "クイズ",
+  "Hack and slash/Beat 'em up": "ハック＆スラッシュ",
+  Pinball: "ピンボール",
+  Adventure: "アドベンチャー",
+  Indie: "インディー",
+  Arcade: "アーケード",
+  "Visual Novel": "ビジュアルノベル",
+  "Card & Board Game": "カード＆ボード",
+  MOBA: "MOBA",
+}
+
+export function genreLabel(name: string): string {
+  return GENRE_LABELS[name] || name
+}
+
+// ---------- game sorting ----------
+
+export function sortGames(
+  data: PlayLogData,
+  games: Game[],
+  sort: GameSort
+): Game[] {
+  const totalSec = new Map<string, number>()
+  const lastPlayedAt = new Map<string, number>()
+  for (const s of data.sessions) {
+    totalSec.set(s.gameId, (totalSec.get(s.gameId) || 0) + s.durationSec)
+    if (s.startedAt > (lastPlayedAt.get(s.gameId) || 0)) {
+      lastPlayedAt.set(s.gameId, s.startedAt)
+    }
+  }
+  if (data.active) {
+    const id = data.active.gameId
+    totalSec.set(
+      id,
+      (totalSec.get(id) || 0) + activeElapsedSec(data.active, Date.now())
+    )
+    lastPlayedAt.set(id, Date.now())
+  }
+  const byTitle = (a: Game, b: Game) =>
+    a.title.localeCompare(b.title, "ja") ||
+    a.platform.localeCompare(b.platform, "ja")
+  const sorted = [...games]
+  switch (sort) {
+    case "playtime":
+      sorted.sort(
+        (a, b) =>
+          (totalSec.get(b.id) || 0) - (totalSec.get(a.id) || 0) ||
+          (lastPlayedAt.get(b.id) || 0) - (lastPlayedAt.get(a.id) || 0) ||
+          byTitle(a, b)
+      )
+      break
+    case "title":
+      sorted.sort(byTitle)
+      break
+    case "registered":
+      sorted.sort((a, b) => b.createdAt - a.createdAt || byTitle(a, b))
+      break
+    case "recent":
+    default:
+      // Played games first by last session start; never-played games go
+      // last, newest registration first among themselves.
+      sorted.sort((a, b) => {
+        const la = lastPlayedAt.get(a.id)
+        const lb = lastPlayedAt.get(b.id)
+        if (la != null && lb != null) return lb - la || byTitle(a, b)
+        if (la != null) return -1
+        if (lb != null) return 1
+        return b.createdAt - a.createdAt || byTitle(a, b)
+      })
+      break
+  }
+  return sorted
 }
 
 export type Period = "week" | "month" | "year" | "all"
@@ -353,6 +473,7 @@ export type Backup = {
   games: Game[]
   sessions: Session[]
   posts: Post[]
+  settings?: PlayLogSettings
 }
 
 // Credentials and the running timer are intentionally excluded.
@@ -364,6 +485,7 @@ export function makeBackup(data: PlayLogData): Backup {
     games: data.games,
     sessions: data.sessions,
     posts: data.posts,
+    settings: data.settings,
   }
 }
 

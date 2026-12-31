@@ -124,6 +124,7 @@ export type IgdbCandidate = {
   originalTitle?: string
   coverUrl?: string // Japanese cover when available, else default cover
   platforms: string[]
+  genres: string[] // IGDB genre names (English); display via genreLabel()
   releaseYear?: number
 }
 
@@ -148,7 +149,14 @@ function escapeApicalypse(value: string): string {
 
 const GAME_FIELDS =
   "fields name, cover.image_id, platforms.name, platforms.abbreviation, " +
-  "first_release_date; "
+  "genres.name, first_release_date; "
+
+function genreNames(r: any): string[] {
+  if (!Array.isArray(r.genres)) return []
+  return Array.from(
+    new Set(r.genres.map((g: any) => g && g.name).filter(Boolean))
+  )
+}
 
 function rowToCandidate(r: any): IgdbCandidate {
   return {
@@ -158,10 +166,38 @@ function rowToCandidate(r: any): IgdbCandidate {
     platforms: Array.isArray(r.platforms)
       ? r.platforms.map((p: any) => p.name).filter(Boolean)
       : [],
+    genres: genreNames(r),
     releaseYear: r.first_release_date
       ? new Date(r.first_release_date * 1000).getFullYear()
       : undefined,
   }
+}
+
+// Genre names for already-registered games (v0.4.0 backfill). Returns a
+// map for every requested id: [] when IGDB has no genre (or no such
+// game), so callers can mark those as done. Throws on network/auth
+// failure, leaving the games untouched for a retry on next launch.
+export async function fetchGenresForGames(
+  igdbIds: number[]
+): Promise<Map<number, string[]>> {
+  const result = new Map<number, string[]>()
+  const unique = Array.from(new Set(igdbIds))
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100)
+    const rows = await igdbQuery(
+      "games",
+      `fields genres.name; where id = (${chunk.join(",")}); limit 100;`
+    )
+    const byId = new Map<number, any>()
+    for (const r of rows) {
+      if (r && typeof r.id === "number") byId.set(r.id, r)
+    }
+    for (const id of chunk) {
+      const row = byId.get(id)
+      result.set(id, row ? genreNames(row) : [])
+    }
+  }
+  return result
 }
 
 function hasJapaneseScript(value: string): boolean {
