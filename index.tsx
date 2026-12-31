@@ -1474,11 +1474,15 @@ function CoverPickerSheet({
 }) {
   const [candidates, setCandidates] = useState<CoverCandidate[] | null>(null)
   const [message, setMessage] = useState("")
+  const [canRetry, setCanRetry] = useState(false)
   const [applying, setApplying] = useState<string | null>(null)
   const currentUrl = hiResCoverUrl(game.coverUrl) || game.coverUrl
 
-  useEffect(() => {
+  const load = () => {
     let alive = true
+    setCandidates(null)
+    setMessage("")
+    setCanRetry(false)
     void (async () => {
       if (!game.igdbId) {
         setMessage(
@@ -1504,13 +1508,16 @@ function CoverPickerSheet({
       } catch (e) {
         if (!alive) return
         setCandidates([])
+        setCanRetry(true)
         setMessage(String(e instanceof Error ? e.message : e))
       }
     })()
     return () => {
       alive = false
     }
-  }, [game.id])
+  }
+
+  useEffect(load, [game.id])
 
   async function apply(candidate: CoverCandidate) {
     if (applying) return
@@ -1520,22 +1527,29 @@ function CoverPickerSheet({
     }
     setApplying(candidate.url)
     setMessage("")
-    const file = await downloadCover(candidate.url, game.id)
-    if (!file) {
-      setApplying(null)
+    try {
+      const file = await downloadCover(candidate.url, game.id)
+      if (!file) {
+        setMessage("画像のダウンロードに失敗しました。もう一度試してください。")
+        return
+      }
+      // Local cover file was overwritten in place; drop cached artwork
+      // colors so the detail background is re-extracted from the new cover.
+      coverColorCache.clear()
+      ctx.update({
+        ...ctx.data,
+        games: ctx.data.games.map((g) =>
+          g.id === game.id ? { ...g, coverUrl: candidate.url, coverFile: file } : g
+        ),
+      })
+      onClose()
+    } catch (e) {
       setMessage("画像のダウンロードに失敗しました。もう一度試してください。")
-      return
+    } finally {
+      // Always release the applying lock, even on timeout/failure, so
+      // the grid never stays unresponsive.
+      setApplying(null)
     }
-    // Local cover file was overwritten in place; drop cached artwork
-    // colors so the detail background is re-extracted from the new cover.
-    coverColorCache.clear()
-    ctx.update({
-      ...ctx.data,
-      games: ctx.data.games.map((g) =>
-        g.id === game.id ? { ...g, coverUrl: candidate.url, coverFile: file } : g
-      ),
-    })
-    onClose()
   }
 
   return (
@@ -1568,16 +1582,20 @@ function CoverPickerSheet({
                 const isCurrent = candidate.url === currentUrl
                 const isApplying = applying === candidate.url
                 return (
-                  <Button
+                  // Not a Button: an image label inside a plain Button
+                  // gets no hit area in Scripting. contentShape +
+                  // onTapGesture is the pattern proven in KaraokeRecorder.
+                  <VStack
                     key={candidate.imageId}
-                    buttonStyle="plain"
-                    disabled={applying !== null}
-                    action={() => void apply(candidate)}
+                    spacing={6}
+                    contentShape={{ type: "rect", cornerRadius: 8 }}
+                    onTapGesture={() => {
+                      if (!applying) void apply(candidate)
+                    }}
                   >
-                    <VStack spacing={6}>
                       <ZStack>
                         <Image
-                          imageUrl={candidate.url}
+                          imageUrl={candidate.thumbUrl}
                           resizable
                           scaleToFill
                           frame={{ width: 104, height: 139 }}
@@ -1612,8 +1630,7 @@ function CoverPickerSheet({
                           ? `${candidate.label} ✓ 使用中`
                           : candidate.label}
                       </Text>
-                    </VStack>
-                  </Button>
+                  </VStack>
                 )
               })}
             </LazyVGrid>
@@ -1622,6 +1639,13 @@ function CoverPickerSheet({
             <Text font={13} foregroundStyle="secondaryLabel">
               {message}
             </Text>
+          ) : null}
+          {canRetry ? (
+            <Button
+              title="再試行"
+              systemImage="arrow.clockwise"
+              action={load}
+            />
           ) : null}
         </VStack>
       </ScrollView>

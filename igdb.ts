@@ -54,6 +54,23 @@ export function hasCredentials(): boolean {
 
 let cachedToken: { value: string; expiresAt: number } | null = null
 
+// Scripting's fetch has no built-in timeout we can rely on, and a stuck
+// request would leave spinners running forever. Race every network
+// operation against a timer so the UI always recovers; the underlying
+// request may still finish in the background, its result is ignored.
+const NETWORK_TIMEOUT_MS = 15000
+
+function withTimeout<T>(promise: Promise<T>, ms = NETWORK_TIMEOUT_MS): Promise<T> {
+  let timer: any
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("通信がタイムアウトしました。電波の良い場所でもう一度試してください。")),
+      ms
+    )
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 async function accessToken(): Promise<string> {
   if (cachedToken && cachedToken.expiresAt > Date.now() + 60000) {
     return cachedToken.value
@@ -67,8 +84,8 @@ async function accessToken(): Promise<string> {
     `?client_id=${encodeURIComponent(clientId)}` +
     `&client_secret=${encodeURIComponent(clientSecret)}` +
     "&grant_type=client_credentials"
-  const res = await fetch(url, { method: "POST" } as any)
-  const text = await res.text()
+  const res = await withTimeout(fetch(url, { method: "POST" } as any))
+  const text = await withTimeout(res.text())
   if (!res.ok) {
     throw new Error(`Twitch認証に失敗しました (HTTP ${res.status})`)
   }
@@ -84,7 +101,7 @@ async function accessToken(): Promise<string> {
 async function igdbQuery(endpoint: string, query: string): Promise<any[]> {
   const { clientId } = getCredentials()
   const token = await accessToken()
-  const res = await fetch(`https://api.igdb.com/v4/${endpoint}`, {
+  const res = await withTimeout(fetch(`https://api.igdb.com/v4/${endpoint}`, {
     method: "POST",
     headers: {
       "Client-ID": clientId,
@@ -92,8 +109,8 @@ async function igdbQuery(endpoint: string, query: string): Promise<any[]> {
       Accept: "application/json",
     },
     body: query,
-  } as any)
-  const text = await res.text()
+  } as any))
+  const text = await withTimeout(res.text())
   if (!res.ok) {
     throw new Error(`IGDBへの問い合わせに失敗しました (HTTP ${res.status})`)
   }
@@ -264,7 +281,8 @@ export async function searchGames(term: string): Promise<IgdbCandidate[]> {
 
 export type CoverCandidate = {
   imageId: string
-  url: string // t_cover_big_2x
+  url: string // t_cover_big_2x (528x704), used when applying
+  thumbUrl: string // t_cover_big (264x374), light enough for the grid
   label: string // 日本版 / 通常版 / ヨーロッパ版 / アートワーク など
   width?: number
   height?: number
@@ -310,6 +328,7 @@ export async function fetchCoverCandidates(
     candidates.push({
       imageId,
       url,
+      thumbUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big/${imageId}.jpg`,
       label,
       width: typeof image.width === "number" ? image.width : undefined,
       height: typeof image.height === "number" ? image.height : undefined,
@@ -346,9 +365,9 @@ export async function downloadCover(
 ): Promise<string | undefined> {
   if (!url) return undefined
   try {
-    const res = await fetch(url)
+    const res = await withTimeout(fetch(url))
     if (!res.ok) return undefined
-    const buffer = await res.arrayBuffer()
+    const buffer = await withTimeout(res.arrayBuffer())
     const data = Data.fromArrayBuffer(buffer)
     if (!data) return undefined
     await FileManager.createDirectory(coversDir(), true)
