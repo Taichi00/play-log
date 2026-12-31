@@ -81,7 +81,7 @@ import {
   clearCredentials,
   downloadCover,
   fetchCoverCandidates,
-  fetchGenresForGames,
+  fetchGameMetaForGames,
   getCredentials,
   hasCredentials,
   hiResCoverUrl,
@@ -251,7 +251,7 @@ function App() {
       setLoaded(true)
       if (loadedData.active) void syncLiveActivity(loadedData, true)
       void migrateCoversToHiRes()
-      void backfillGenres()
+      void backfillGameMeta()
     })()
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
@@ -290,29 +290,40 @@ function App() {
     })
   }
 
-  // One-time backfill (v0.4.0): games registered before genre support
-  // have genres === undefined. Fetch them from IGDB by igdbId; a
-  // successful fetch always writes an array (possibly empty), so each
-  // game is only fetched once. Failures leave genres undefined and are
-  // retried on the next launch. Manual games (no igdbId) are skipped.
-  async function backfillGenres() {
+  // One-time backfill (v0.4.0 genres, v0.4.1 companies): games
+  // registered before each feature have that field === undefined.
+  // Fetch both in one IGDB query by igdbId; a successful fetch always
+  // writes an array (possibly empty) for whichever field was missing,
+  // so each game is only fetched once per field. Games whose genres
+  // were already backfilled in v0.4.0 still get companies here.
+  // Failures leave the fields undefined and are retried on the next
+  // launch. Manual games (no igdbId) are skipped.
+  async function backfillGameMeta() {
     if (!hasCredentials()) return
     const targets = dataRef.current.games.filter(
-      (g) => g.igdbId != null && g.genres === undefined
+      (g) =>
+        g.igdbId != null &&
+        (g.genres === undefined || g.companies === undefined)
     )
     if (!targets.length) return
     try {
-      const fetched = await fetchGenresForGames(
+      const fetched = await fetchGameMetaForGames(
         targets.map((g) => g.igdbId!)
       )
       const current = dataRef.current
       update({
         ...current,
-        games: current.games.map((g) =>
-          g.igdbId != null && g.genres === undefined && fetched.has(g.igdbId)
-            ? { ...g, genres: fetched.get(g.igdbId) }
-            : g
-        ),
+        games: current.games.map((g) => {
+          if (g.igdbId == null || !fetched.has(g.igdbId)) return g
+          if (g.genres !== undefined && g.companies !== undefined) return g
+          const meta = fetched.get(g.igdbId)!
+          return {
+            ...g,
+            genres: g.genres === undefined ? meta.genres : g.genres,
+            companies:
+              g.companies === undefined ? meta.companies : g.companies,
+          }
+        }),
       })
     } catch (e) {
       // best-effort; retried next launch
@@ -1139,7 +1150,31 @@ function GamesTab({ ctx }: { ctx: Ctx }) {
 
 // ---------- game filtering / sorting / grid ----------
 
-type FilterKind = "platform" | "genre"
+type FilterKind = "platform" | "genre" | "company"
+
+const FILTER_META: Record<
+  FilterKind,
+  { title: string; icon: string; color: string; noneLabel: string }
+> = {
+  platform: {
+    title: "プラットフォーム",
+    icon: "gamecontroller.fill",
+    color: ACCENT,
+    noneLabel: "",
+  },
+  genre: {
+    title: "ジャンル",
+    icon: "tag.fill",
+    color: "systemOrange",
+    noneLabel: "ジャンルなし",
+  },
+  company: {
+    title: "メーカー",
+    icon: "building.2.fill",
+    color: "systemBlue",
+    noneLabel: "メーカーなし",
+  },
+}
 
 const GAME_SORT_OPTIONS: { value: GameSort; title: string }[] = [
   { value: "recent", title: "最近遊んだ順" },
@@ -1337,18 +1372,23 @@ function GameGrid({
   )
 }
 
-// value === null means "no genre" (manual entries / not yet fetched /
-// IGDB has none). Platforms always have a value.
+// value === null means "none" (manual entries / not yet fetched /
+// IGDB has none) for genre and company. Platforms always have a value.
 type FilterValue = { value: string | null; label: string; count: number }
+
+function gameFilterValues(game: Game, kind: FilterKind): string[] {
+  if (kind === "platform") return [game.platform]
+  if (kind === "genre") return game.genres || []
+  return game.companies || []
+}
 
 function filterValues(data: PlayLogData, kind: FilterKind): FilterValue[] {
   const counts = new Map<string, number>()
   let noneCount = 0
   for (const game of data.games) {
-    if (kind === "platform") {
-      counts.set(game.platform, (counts.get(game.platform) || 0) + 1)
-    } else if (game.genres && game.genres.length) {
-      for (const name of game.genres) {
+    const names = gameFilterValues(game, kind)
+    if (names.length) {
+      for (const name of names) {
         counts.set(name, (counts.get(name) || 0) + 1)
       }
     } else {
@@ -1377,7 +1417,11 @@ function filterValues(data: PlayLogData, kind: FilterKind): FilterValue[] {
       (a, b) => b.count - a.count || a.label.localeCompare(b.label, "ja")
     )
     if (noneCount) {
-      values.push({ value: null, label: "ジャンルなし", count: noneCount })
+      values.push({
+        value: null,
+        label: FILTER_META[kind].noneLabel,
+        count: noneCount,
+      })
     }
   }
   return values
@@ -1388,14 +1432,15 @@ function gameMatchesFilter(
   kind: FilterKind,
   value: string | null
 ): boolean {
-  if (kind === "platform") return game.platform === value
-  if (value === null) return !game.genres || !game.genres.length
-  return !!game.genres && game.genres.includes(value)
+  const names = gameFilterValues(game, kind)
+  if (value === null) return !names.length
+  return names.includes(value)
 }
 
-// "プラットフォーム" / "ジャンル" entry row at the top of the games
-// page, KaraokeRecorder artist-row style. In a List the NavigationLink
-// supplies its own chevron; in the grid page we draw one manually.
+// "プラットフォーム" / "ジャンル" / "メーカー" entry row at the top
+// of the games page, KaraokeRecorder artist-row style. In a List the
+// NavigationLink supplies its own chevron; in the grid page we draw
+// one manually.
 function FilterEntryRow({
   ctx,
   namespace,
@@ -1421,14 +1466,12 @@ function FilterEntryRow({
         contentShape={{ type: "rect", cornerRadius: 0 }}
       >
         <Image
-          systemName={kind === "platform" ? "gamecontroller.fill" : "tag.fill"}
+          systemName={FILTER_META[kind].icon}
           font={20}
-          foregroundStyle={kind === "platform" ? ACCENT : "systemOrange"}
+          foregroundStyle={FILTER_META[kind].color}
           frame={{ width: 28 }}
         />
-        <Text foregroundStyle="label">
-          {kind === "platform" ? "プラットフォーム" : "ジャンル"}
-        </Text>
+        <Text foregroundStyle="label">{FILTER_META[kind].title}</Text>
         <Spacer />
         <Text foregroundStyle="secondaryLabel">{String(values.length)}</Text>
         {inList ? null : (
@@ -1456,7 +1499,7 @@ function FilterValuesPage({
   return (
     <List
       listStyle="plain"
-      navigationTitle={kind === "platform" ? "プラットフォーム" : "ジャンル"}
+      navigationTitle={FILTER_META[kind].title}
       safeAreaInset={miniPlayerInset(!!ctx.data.active)}
     >
       {values.length ? (
@@ -1485,9 +1528,9 @@ function FilterValuesPage({
       ) : (
         <Section>
           <Text foregroundStyle="secondaryLabel">
-            {kind === "genre"
-              ? "ジャンル情報がまだありません。IGDB検索で登録すると自動で付きます。"
-              : "まだゲームが登録されていません。"}
+            {kind === "platform"
+              ? "まだゲームが登録されていません。"
+              : `${FILTER_META[kind].title}情報がまだありません。IGDB検索で登録すると自動で付きます。`}
           </Text>
         </Section>
       )}
@@ -1567,6 +1610,9 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
           (name) =>
             name.toLowerCase().includes(q) ||
             genreLabel(name).includes(query.trim())
+        ) ||
+        (g.companies || []).some((name) =>
+          name.toLowerCase().includes(q)
         )
     ),
     gameSortOf(data)
@@ -1579,7 +1625,7 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
     value: query,
     onChanged: setQuery,
     placement: "navigationBarDrawerAlwaysDisplay",
-    prompt: "タイトル・機種・ジャンルで検索",
+    prompt: "タイトル・機種・ジャンル・メーカーで検索",
   }
   const sheet = {
     isPresented: showAdd,
@@ -1606,6 +1652,11 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
                   frame={{ maxWidth: "infinity", height: 1 }}
                 />
                 <FilterEntryRow ctx={ctx} namespace={namespace} kind="genre" />
+                <Rectangle
+                  fill="systemGray5"
+                  frame={{ maxWidth: "infinity", height: 1 }}
+                />
+                <FilterEntryRow ctx={ctx} namespace={namespace} kind="company" />
               </VStack>
             ) : null}
             {games.length ? (
@@ -1636,6 +1687,12 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
                 ctx={ctx}
                 namespace={namespace}
                 kind="genre"
+                inList
+              />
+              <FilterEntryRow
+                ctx={ctx}
+                namespace={namespace}
+                kind="company"
                 inList
               />
             </Section>
@@ -2434,6 +2491,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         platform: chosenPlatform,
         igdbId: selected ? selected.igdbId : undefined,
         genres: selected ? selected.genres : undefined,
+        companies: selected ? selected.companies : undefined,
         coverUrl: selected ? selected.coverUrl : undefined,
         createdAt: Date.now(),
       }
@@ -2918,7 +2976,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.4.0</Text>
+            <Text>0.4.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

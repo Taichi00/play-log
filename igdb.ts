@@ -125,6 +125,7 @@ export type IgdbCandidate = {
   coverUrl?: string // Japanese cover when available, else default cover
   platforms: string[]
   genres: string[] // IGDB genre names (English); display via genreLabel()
+  companies: string[] // developer/publisher names as-is (e.g. "Nintendo")
   releaseYear?: number
 }
 
@@ -149,12 +150,28 @@ function escapeApicalypse(value: string): string {
 
 const GAME_FIELDS =
   "fields name, cover.image_id, platforms.name, platforms.abbreviation, " +
-  "genres.name, first_release_date; "
+  "genres.name, involved_companies.company.name, " +
+  "involved_companies.developer, involved_companies.publisher, " +
+  "first_release_date; "
 
 function genreNames(r: any): string[] {
   if (!Array.isArray(r.genres)) return []
   return Array.from(
     new Set(r.genres.map((g: any) => g && g.name).filter(Boolean))
+  )
+}
+
+// Developers and publishers only; porting/supporting-only companies are
+// excluded so the メーカー filter stays meaningful.
+function companyNames(r: any): string[] {
+  if (!Array.isArray(r.involved_companies)) return []
+  return Array.from(
+    new Set(
+      r.involved_companies
+        .filter((c: any) => c && (c.developer || c.publisher))
+        .map((c: any) => c.company && c.company.name)
+        .filter(Boolean)
+    )
   )
 }
 
@@ -167,26 +184,32 @@ function rowToCandidate(r: any): IgdbCandidate {
       ? r.platforms.map((p: any) => p.name).filter(Boolean)
       : [],
     genres: genreNames(r),
+    companies: companyNames(r),
     releaseYear: r.first_release_date
       ? new Date(r.first_release_date * 1000).getFullYear()
       : undefined,
   }
 }
 
-// Genre names for already-registered games (v0.4.0 backfill). Returns a
-// map for every requested id: [] when IGDB has no genre (or no such
-// game), so callers can mark those as done. Throws on network/auth
-// failure, leaving the games untouched for a retry on next launch.
-export async function fetchGenresForGames(
+export type GameMeta = { genres: string[]; companies: string[] }
+
+// Genre + company names for already-registered games (v0.4.0/v0.4.1
+// backfill, one query for both). Returns a map for every requested id:
+// empty arrays when IGDB has no genre/company (or no such game), so
+// callers can mark those as done. Throws on network/auth failure,
+// leaving the games untouched for a retry on next launch.
+export async function fetchGameMetaForGames(
   igdbIds: number[]
-): Promise<Map<number, string[]>> {
-  const result = new Map<number, string[]>()
+): Promise<Map<number, GameMeta>> {
+  const result = new Map<number, GameMeta>()
   const unique = Array.from(new Set(igdbIds))
   for (let i = 0; i < unique.length; i += 100) {
     const chunk = unique.slice(i, i + 100)
     const rows = await igdbQuery(
       "games",
-      `fields genres.name; where id = (${chunk.join(",")}); limit 100;`
+      "fields genres.name, involved_companies.company.name, " +
+        "involved_companies.developer, involved_companies.publisher; " +
+        `where id = (${chunk.join(",")}); limit 100;`
     )
     const byId = new Map<number, any>()
     for (const r of rows) {
@@ -194,7 +217,10 @@ export async function fetchGenresForGames(
     }
     for (const id of chunk) {
       const row = byId.get(id)
-      result.set(id, row ? genreNames(row) : [])
+      result.set(id, {
+        genres: row ? genreNames(row) : [],
+        companies: row ? companyNames(row) : [],
+      })
     }
   }
   return result

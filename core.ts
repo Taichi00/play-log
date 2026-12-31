@@ -18,6 +18,10 @@ export type Game = {
   // genreLabel(). undefined = not fetched yet (pre-v0.4.0 registrations
   // and manual entries); [] = fetched, IGDB has no genre for it.
   genres?: string[]
+  // IGDB company names (developers/publishers only) as-is, e.g.
+  // "Nintendo". undefined = not fetched yet (pre-v0.4.1 registrations
+  // and manual entries); [] = fetched, IGDB has no such company.
+  companies?: string[]
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
   createdAt: number
