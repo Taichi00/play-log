@@ -232,6 +232,39 @@ function PillButton({
   )
 }
 
+// 背景ありの丸アイコンボタン（開始・投稿用）。
+// Button自体がタップを受けるので、行のonTapGestureと競合しない。
+function CircleIconButton({
+  systemImage,
+  action,
+  disabled = false,
+  size = 40,
+}: {
+  systemImage: string
+  action: () => void
+  disabled?: boolean
+  size?: number
+}) {
+  return (
+    <Button buttonStyle="plain" disabled={disabled} action={action}>
+      <ZStack
+        frame={{ width: size, height: size }}
+        background={disabled ? "rgba(120,120,128,0.25)" : ACCENT}
+        clipShape={{ type: "rect", cornerRadius: 999 }}
+        contentShape={{ type: "rect", cornerRadius: 999 }}
+      >
+        <Image
+          systemName={systemImage}
+          font={16}
+          fontWeight="semibold"
+          foregroundStyle={disabled ? "secondaryLabel" : "white"}
+          offset={systemImage === "play.fill" ? { x: 1.5, y: 0 } : undefined}
+        />
+      </ZStack>
+    </Button>
+  )
+}
+
 type Ctx = {
   data: PlayLogData
   // Live view of the same data. Pushed destination pages are not
@@ -251,6 +284,8 @@ type Ctx = {
   discardTimer: () => void
   addPost: (text: string) => void
   openPlaying: () => void
+  // ゲームタブへ切り替えて、そのゲームの詳細ビューを開く。
+  openGameDetail: (gameId: string) => void
   // 確認ダイアログ付きゲーム削除（詳細/長押しメニュー共通）。
   // タイマー計測中は理由を表示して削除しない。
   requestDeleteGame: (game: Game) => void
@@ -258,6 +293,9 @@ type Ctx = {
 
 function App() {
   const selection = useObservable<string>("feed")
+  // ゲームタブのナビゲーションpathはApp側で保持する。フィードの
+  // 「最近遊んだゲーム」行タップで、タブ切替＋詳細表示を一度に行うため。
+  const gamesPath = useObservable<string[]>(["all"])
   const [data, setData] = useState<PlayLogData>(emptyData())
   const dataObs = useObservable<PlayLogData>(emptyData())
   const [loaded, setLoaded] = useState(false)
@@ -730,6 +768,12 @@ function App() {
       setPlayingOpenCount((count) => count + 1)
       setShowPlaying(true)
     },
+    openGameDetail: (gameId) => {
+      // pathを組み直して詳細を最前面にする。既に別の詳細や絞り込みを
+      // 開いていても二重に積まず、戻る先は「すべてのゲーム」になる。
+      gamesPath.setValue(["all", `game:${gameId}`])
+      selection.setValue("games")
+    },
     requestDeleteGame: (game) => {
       void requestDeleteGame(game)
     },
@@ -774,7 +818,7 @@ function App() {
                 <FeedTab ctx={ctx} />
               </Tab>
               <Tab title="ゲーム" systemImage="gamecontroller" value="games">
-                <GamesTab ctx={ctx} />
+                <GamesTab ctx={ctx} path={gamesPath} />
               </Tab>
               <Tab title="統計" systemImage="chart.bar" value="stats">
                 <StatsTab ctx={ctx} />
@@ -1000,11 +1044,22 @@ function PostRow({
   fg2?: string
   plainRow?: boolean
 }) {
+  // Threads風: 左にカバー（アバター代わり）、右に太字のゲーム名＋
+  // グレーの機種/経過、本文15pt。詳細画面（showGame=false）では
+  // カバーと見出しを省き、本文と日時だけになる。
+  const meta =
+    showGame && game
+      ? platformDisplayName(game.platform) +
+        (post.elapsedSec != null
+          ? ` ・ 開始から${fmtClock(post.elapsedSec)}`
+          : "")
+      : null
   return (
     <HStack
       alignment="top"
-      spacing={12}
+      spacing={10}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
+      padding={{ vertical: 6 }}
       listRowSeparator={plainRow ? "hidden" : undefined}
       listRowBackground={
         plainRow ? <Rectangle fill="clear" /> : undefined
@@ -1024,26 +1079,43 @@ function PostRow({
       }}
     >
       {showGame && game ? (
-        <CoverImage game={game} width={44} height={58} />
+        <CoverImage game={game} width={40} height={53} cornerRadius={10} />
       ) : null}
-      <VStack alignment="leading" spacing={4}>
+      <VStack
+        alignment="leading"
+        spacing={3}
+        frame={{ maxWidth: "infinity", alignment: "leading" }}
+      >
         {showGame && game ? (
-          <HStack spacing={6}>
-            <Text fontWeight="semibold" lineLimit={1} foregroundStyle={fg}>
+          <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
+            <Text
+              font={15}
+              fontWeight="semibold"
+              lineLimit={1}
+              foregroundStyle={fg}
+            >
               {game.title}
             </Text>
-            <PlatformBadge platform={game.platform} />
+            <Text
+              font={13}
+              lineLimit={1}
+              foregroundStyle={fg2 ?? "secondaryLabel"}
+            >
+              {meta}
+            </Text>
+            <Spacer />
           </HStack>
         ) : null}
-        <Text foregroundStyle={fg}>{post.text}</Text>
+        <Text font={15} foregroundStyle={fg}>
+          {post.text}
+        </Text>
         <Text font={12} foregroundStyle={fg2 ?? "secondaryLabel"}>
           {fmtDateTime(post.createdAt)}
-          {post.elapsedSec != null
+          {!showGame && post.elapsedSec != null
             ? ` ・ 開始から${fmtClock(post.elapsedSec)}`
             : ""}
         </Text>
       </VStack>
-      <Spacer />
     </HStack>
   )
 }
@@ -1067,6 +1139,8 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   const data = ctx.dataObs.value
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   const [draft, setDraft] = useState("")
+  // 最近遊んだゲームは最新1件だけ出し、「もっと表示」で5件に展開する。
+  const [recentExpanded, setRecentExpanded] = useState(false)
   const posts = [...data.posts].sort((a, b) => b.createdAt - a.createdAt)
   const gameById = new Map(data.games.map((g) => [g.id, g]))
   const activeGame = data.active
@@ -1111,77 +1185,159 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
           ),
         }}
       >
-        <Section header={<Text>ひとこと投稿</Text>}>
-          {data.active && activeGame ? (
-            <HStack spacing={10}>
-              <CoverImage game={activeGame} width={30} height={40} cornerRadius={5} />
-              <VStack alignment="leading" spacing={2}>
-                <Text fontWeight="semibold" lineLimit={1}>
-                  {activeGame.title}
-                </Text>
-                <Text font={12} foregroundStyle="secondaryLabel">
-                  {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
-                  {fmtClock(activeElapsedSec(data.active, ctx.now))}
-                </Text>
-              </VStack>
-              <Spacer />
-            </HStack>
-          ) : null}
-          <HStack spacing={8}>
-            <TextField
-              title=""
-              value={draft}
-              onChanged={setDraft}
-              prompt={
-                data.active
-                  ? "今思ったことをそのまま…"
-                  : "プレイを開始すると投稿できます"
-              }
-              disabled={!data.active}
-              submitLabel="send"
-              onSubmit={() => {
-                if (!data.active || !draft.trim()) return
-                ctx.addPost(draft)
-                setDraft("")
-              }}
-            />
-            <Button
-              title="投稿"
-              disabled={!data.active || !draft.trim()}
-              action={() => {
-                ctx.addPost(draft)
-                setDraft("")
-              }}
-            />
+        {/* Threadsのコンポーザ風: カバー＋ゲーム名/状態＋複数行入力、
+            右下に丸い投稿ボタン。プレイ中ゲームへ自動で紐づく。 */}
+        <Section>
+          <HStack
+            alignment="top"
+            spacing={10}
+            frame={{ maxWidth: "infinity", alignment: "leading" }}
+            padding={{ vertical: 6 }}
+          >
+            {activeGame ? (
+              <CoverImage
+                game={activeGame}
+                width={40}
+                height={53}
+                cornerRadius={10}
+              />
+            ) : (
+              <ZStack frame={{ width: 40, height: 53 }}>
+                <RoundedRectangle
+                  fill="systemGray5"
+                  frame={{ width: 40, height: 53 }}
+                  cornerRadius={10}
+                />
+                <Image
+                  systemName="gamecontroller.fill"
+                  font={16}
+                  foregroundStyle="secondaryLabel"
+                />
+              </ZStack>
+            )}
+            <VStack
+              alignment="leading"
+              spacing={3}
+              frame={{ maxWidth: "infinity", alignment: "leading" }}
+            >
+              {data.active && activeGame ? (
+                <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
+                  <Text font={15} fontWeight="semibold" lineLimit={1}>
+                    {activeGame.title}
+                  </Text>
+                  <Text
+                    font={13}
+                    lineLimit={1}
+                    foregroundStyle={
+                      isPaused(data.active)
+                        ? "systemOrange"
+                        : "secondaryLabel"
+                    }
+                  >
+                    {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
+                    {fmtClock(activeElapsedSec(data.active, ctx.now))}
+                  </Text>
+                  <Spacer />
+                </HStack>
+              ) : null}
+              {/* axis="vertical"で改行可能にし、行数に応じて高さが伸びる
+                  （投稿編集シートと同じ方式）。送信は右下のボタンから。 */}
+              <TextField
+                title=""
+                value={draft}
+                onChanged={setDraft}
+                prompt={
+                  data.active
+                    ? "今思ったことをそのまま…"
+                    : "プレイを開始すると投稿できます"
+                }
+                disabled={!data.active}
+                axis="vertical"
+                lineLimit={{ min: 1, max: 6 }}
+              />
+              <HStack frame={{ maxWidth: "infinity" }}>
+                <Spacer />
+                <CircleIconButton
+                  systemImage="arrow.up"
+                  disabled={!data.active || !draft.trim()}
+                  action={() => {
+                    ctx.addPost(draft)
+                    setDraft("")
+                  }}
+                />
+              </HStack>
+            </VStack>
           </HStack>
         </Section>
 
         {!data.active && recentGames.length ? (
-          <Section header={<Text>最近遊んだゲームから開始</Text>}>
-            {recentGames.map((game) => (
-              <HStack key={game.id} spacing={12}>
-                <CoverImage game={game} width={36} height={48} />
-                <VStack alignment="leading" spacing={3}>
-                  <Text fontWeight="semibold" lineLimit={1}>
-                    {game.title}
-                  </Text>
-                  <Text font={12} foregroundStyle="secondaryLabel">
-                    {game.platform} ・ 累計
-                    {fmtDuration(gameTotalSec(data, game.id))}
-                  </Text>
-                </VStack>
-                <Spacer />
-                <Button
-                  title="開始"
-                  systemImage="play.fill"
-                  action={() => ctx.startTimer(game.id)}
+          <Section
+            header={
+              <Text font={13} fontWeight="semibold" foregroundStyle="secondaryLabel">
+                最近遊んだゲームから開始
+              </Text>
+            }
+          >
+            {(recentExpanded ? recentGames : recentGames.slice(0, 1)).map(
+              (game) => (
+                <HStack
+                  key={game.id}
+                  spacing={10}
+                  frame={{ maxWidth: "infinity", alignment: "leading" }}
+                  padding={{ vertical: 4 }}
+                  contentShape={{ type: "rect", cornerRadius: 0 }}
+                  onTapGesture={() => ctx.openGameDetail(game.id)}
+                >
+                  <CoverImage
+                    game={game}
+                    width={40}
+                    height={53}
+                    cornerRadius={10}
+                  />
+                  <VStack alignment="leading" spacing={3}>
+                    <Text font={15} fontWeight="semibold" lineLimit={1}>
+                      {game.title}
+                    </Text>
+                    <Text font={13} foregroundStyle="secondaryLabel">
+                      {platformDisplayName(game.platform)} ・ 累計
+                      {fmtDuration(gameTotalSec(data, game.id))}
+                    </Text>
+                  </VStack>
+                  <Spacer />
+                  <CircleIconButton
+                    systemImage="play.fill"
+                    action={() => ctx.startTimer(game.id)}
+                  />
+                </HStack>
+              )
+            )}
+            {recentGames.length > 1 ? (
+              <HStack
+                spacing={4}
+                frame={{ maxWidth: "infinity", alignment: "center" }}
+                padding={{ vertical: 4 }}
+                contentShape={{ type: "rect", cornerRadius: 0 }}
+                onTapGesture={() =>
+                  withAnimation(Animation.smooth({ duration: 0.35 }), () =>
+                    setRecentExpanded((expanded) => !expanded)
+                  )
+                }
+              >
+                <Text font={14} fontWeight="semibold" foregroundStyle={ACCENT}>
+                  {recentExpanded ? "閉じる" : "もっと表示"}
+                </Text>
+                <Image
+                  systemName={recentExpanded ? "chevron.up" : "chevron.down"}
+                  font={12}
+                  fontWeight="semibold"
+                  foregroundStyle={ACCENT}
                 />
               </HStack>
-            ))}
+            ) : null}
           </Section>
         ) : null}
 
-        <Section header={<Text>フィード</Text>}>
+        <Section>
           {posts.length ? (
             posts.map((post) => (
               <PostRow
@@ -1413,13 +1569,19 @@ function PlayingSheet({
 
 // ---------- games tab ----------
 
-function GamesTab({ ctx }: { ctx: Ctx }) {
-  // Path-based navigation (KaraokeRecorder style). The initial path
-  // is ["all"], so the tab opens on the all-games list and going back
+function GamesTab({
+  ctx,
+  path,
+}: {
+  ctx: Ctx
+  path: { value: string[]; setValue: (next: string[]) => void }
+}) {
+  // Path-based navigation (KaraokeRecorder style). The path observable
+  // lives in App (initial ["all"]) so the feed can jump straight to a
+  // game detail; the tab opens on the all-games list and going back
   // reveals the entry list (すべてのゲーム / プラットフォーム / ...).
   // With a bound path, pushes must go through path.setValue, so rows
   // use onTapGesture + push() instead of NavigationLink destinations.
-  const path = useObservable<string[]>(["all"])
   return (
     <NamespaceReader>
       {(namespace: any) => (
@@ -3521,7 +3683,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.7.3</Text>
+            <Text>0.8.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
