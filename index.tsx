@@ -808,29 +808,34 @@ function platformTheme(platform: string): { tint: string; fg: string } {
   return { tint: ACCENT, fg: "white" }
 }
 
-function PlatformBadge({
-  platform,
-  small = false,
-}: {
-  platform: string
-  small?: boolean
-}) {
+// Short display name for badges only; the stored platform value and the
+// theme-color detection keep using the original name.
+function platformDisplayName(platform: string): string {
+  return platform
+    .replace(/PC\s*\(\s*Steam\s*\)/gi, "Steam")
+    .replace(/Xbox Series [XS]\s*\|\s*[XS]/gi, "Xbox Series")
+    .replace(/Nintendo Switch/gi, "Switch")
+    .replace(/PlayStation Vita/gi, "PS Vita")
+    .replace(/PlayStation Portable/gi, "PSP")
+    .replace(/PlayStation\s*([0-9])/gi, "PS$1")
+    .replace(/PlayStation/gi, "PS")
+}
+
+function PlatformBadge({ platform }: { platform: string }) {
   const theme = platformTheme(platform)
   return (
     <Text
-      font={small ? 9 : 11}
+      font={11}
       fontWeight="semibold"
       foregroundStyle={theme.fg}
       lineLimit={1}
-      padding={
-        small ? { horizontal: 5, vertical: 2 } : { horizontal: 7, vertical: 3 }
-      }
+      padding={{ horizontal: 7, vertical: 3 }}
       glassEffect={{
         glass: UIGlass.regular().tint(theme.tint),
         shape: { type: "rect", cornerRadius: 999 },
       }}
     >
-      {platform}
+      {platformDisplayName(platform)}
     </Text>
   )
 }
@@ -1566,7 +1571,7 @@ function GameGrid({
             >
               {game.title}
             </Text>
-            <PlatformBadge platform={game.platform} small />
+            <PlatformBadge platform={game.platform} />
           </VStack>
       ))}
     </LazyVGrid>
@@ -3327,7 +3332,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.6.0</Text>
+            <Text>0.6.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
