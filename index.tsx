@@ -387,7 +387,7 @@ function App() {
     const fromMs = Date.now() - elapsed * 1000
     return {
       title: game.title,
-      platform: game.platform,
+      platform: platformDisplayName(game.platform),
       paused: isPaused(d.active),
       elapsedText: fmtClock(elapsed),
       fromMs,
@@ -3348,7 +3348,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.6.2</Text>
+            <Text>0.6.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

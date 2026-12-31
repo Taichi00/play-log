@@ -7,6 +7,7 @@
 import { Path } from "scripting"
 
 declare const FileManager: any
+declare const UIImage: any
 
 // IGDB game_time_to_beats, main story only (hastily). Seconds.
 export type TimeToBeat = {
@@ -113,35 +114,52 @@ export function coverPath(game: Game): string | null {
 }
 
 // Live Activity UI cannot read the app Documents directory; images must
-// live in the shared App Group container (official Scripting docs). Copy
-// the game's cover there and hand the path to the activity state. The
-// file name includes a hash of the cover reference so changing the cover
-// produces a new path (no stale image cache). Returns null when the game
-// has no local cover file; the activity then shows the fallback icon.
+// live in the shared App Group container (official Scripting docs), then
+// be rendered with <Image filePath={...} />. Hand the path to the
+// activity state.
+//
+// v0.6.2 copied the full-size cover (528x704) and the Lock Screen showed
+// a gray placeholder: the widget extension archives Live Activity views
+// under a tight memory/size budget and large images fail to render. So
+// write a small thumbnail instead (108x144 = 3x the 36x48 display size),
+// re-encoded as JPEG so the extension and the actual format always match.
+//
+// The file name carries a format version ("v2") plus a hash of the cover
+// reference, so stale full-size copies from v0.6.2 are never reused and
+// changing the cover produces a new path (no stale image cache). The
+// thumbnail is verified (exists, non-empty, decodable) before returning
+// its path; any failure returns null and the activity shows the fallback
+// icon instead of a gray box.
 export async function prepareLiveActivityCover(
   game: Game
 ): Promise<string | null> {
   const src = coverPath(game)
   if (!src) return null
   try {
+    const groupDir = FileManager.appGroupDocumentsDirectory
+    if (!groupDir) return null
     if (!(await FileManager.exists(src))) return null
     const ref = `${game.coverFile}|${game.coverUrl ?? ""}`
     let hash = 0
     for (let i = 0; i < ref.length; i++) {
       hash = (hash * 31 + ref.charCodeAt(i)) >>> 0
     }
-    const dir = Path.join(
-      FileManager.appGroupDocumentsDirectory,
-      "PlayLog"
-    )
+    // Directly in the App Group root, matching the docs example path.
     const dest = Path.join(
-      dir,
-      `live-cover-${game.id}-${hash.toString(36)}.jpg`
+      groupDir,
+      `playlog-live-cover-v2-${game.id}-${hash.toString(36)}.jpg`
     )
     if (!(await FileManager.exists(dest))) {
-      await FileManager.createDirectory(dir, true)
-      await FileManager.copyFile(src, dest)
+      const image = UIImage.fromFile(src)
+      if (!image) return null
+      const thumb = image.preparingThumbnail({ width: 108, height: 144 })
+      const data = (thumb ?? image).toJPEGData(0.8)
+      if (!data) return null
+      await FileManager.writeAsData(dest, data)
     }
+    const stat = await FileManager.stat(dest)
+    if (!stat || stat.type !== "file" || !(stat.size > 0)) return null
+    if (!UIImage.fromFile(dest)) return null
     return dest
   } catch (e) {
     return null
