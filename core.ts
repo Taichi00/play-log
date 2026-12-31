@@ -331,6 +331,41 @@ export function isPaused(active: ActiveTimer): boolean {
   return active.runningSince == null
 }
 
+// Toggle pause/resume on an active timer at a given timestamp.
+// Shared by the app UI and the Live Activity App Intent so both
+// compute accumulated time the same way.
+export function toggledActive(active: ActiveTimer, now: number): ActiveTimer {
+  if (active.runningSince == null) {
+    return { ...active, runningSince: now }
+  }
+  return {
+    ...active,
+    accumulatedSec: activeElapsedSec(active, now),
+    runningSince: null,
+  }
+}
+
+// Shared-Storage keys used to coordinate the Live Activity pause/resume
+// button (app_intents.tsx) with the main app:
+// - CHANGED: intent updated playlog.json itself; app should reload.
+// - REQUEST: intent could not touch the data file; app should toggle
+//   at the stored timestamp when it next runs / polls.
+export const TIMER_CHANGED_KEY = "playlogTimerChangedAt"
+export const TIMER_TOGGLE_REQUEST_KEY = "playlogTimerToggleRequestedAt"
+
+// Short display name for badges / Live Activity only; the stored
+// platform value and theme-color detection keep the original name.
+export function platformDisplayName(platform: string): string {
+  return platform
+    .replace(/PC\s*\(\s*Steam\s*\)/gi, "Steam")
+    .replace(/Xbox Series [XS]\s*\|\s*[XS]/gi, "Xbox Series")
+    .replace(/Nintendo Switch/gi, "Switch")
+    .replace(/PlayStation Vita/gi, "PS Vita")
+    .replace(/PlayStation Portable/gi, "PSP")
+    .replace(/PlayStation\s*([0-9])/gi, "PS$1")
+    .replace(/PlayStation/gi, "PS")
+}
+
 // ---------- formatting ----------
 
 export function fmtClock(sec: number): string {

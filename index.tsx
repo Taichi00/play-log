@@ -57,6 +57,8 @@ import {
   PlayLogSettings,
   Post,
   Session,
+  TIMER_CHANGED_KEY,
+  TIMER_TOGGLE_REQUEST_KEY,
   activeElapsedSec,
   computeStats,
   coverPath,
@@ -75,8 +77,10 @@ import {
   makeBackup,
   prepareLiveActivityCover,
   parseBackup,
+  platformDisplayName,
   saveData,
   sortGames,
+  toggledActive,
   uid,
 } from "./core"
 import {
@@ -105,6 +109,7 @@ declare const UIImage: any
 declare const Animation: any
 declare const Transition: any
 declare const withAnimation: any
+declare const Storage: any
 
 const ACCENT = "#6C5CE7"
 
@@ -260,6 +265,11 @@ function App() {
   const [playingOpenCount, setPlayingOpenCount] = useState(0)
   const dataRef = useRef<PlayLogData>(emptyData())
   const activityRef = useRef<any>(null)
+  // Live Activity pause/resume button coordination (app_intents.tsx):
+  // last shared-Storage timestamps we have already applied.
+  const intentReadyRef = useRef(false)
+  const lastTimerChangedRef = useRef(0)
+  const lastToggleRequestRef = useRef(0)
 
   useEffect(() => {
     void (async () => {
@@ -268,11 +278,80 @@ function App() {
       dataObs.setValue(loadedData)
       setData(loadedData)
       setLoaded(true)
-      if (loadedData.active) void syncLiveActivity(loadedData, true)
+      // Apply a pause/resume tap that happened while the app was
+      // closed and the intent could not write the data file itself.
+      // The stored timestamp is the tap time, so elapsed stays exact.
+      try {
+        lastTimerChangedRef.current =
+          Storage.get(TIMER_CHANGED_KEY, { shared: true }) || 0
+        const requestedAt =
+          Storage.get(TIMER_TOGGLE_REQUEST_KEY, { shared: true }) || 0
+        lastToggleRequestRef.current = requestedAt
+        if (
+          requestedAt > 0 &&
+          loadedData.active &&
+          requestedAt > loadedData.active.startedAt
+        ) {
+          const next: PlayLogData = {
+            ...loadedData,
+            active: toggledActive(loadedData.active, requestedAt),
+          }
+          update(next)
+          void syncLiveActivity(next, true)
+        } else if (loadedData.active) {
+          void syncLiveActivity(loadedData, true)
+        }
+      } catch (e) {
+        if (loadedData.active) void syncLiveActivity(loadedData, true)
+      }
+      intentReadyRef.current = true
       void migrateCoversToHiRes()
       void backfillGameMeta()
     })()
     const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+
+  // While the app is open, watch for Live Activity button taps:
+  // - CHANGED: intent already updated playlog.json -> reload so we
+  //   never overwrite it with stale in-memory state.
+  // - REQUEST: intent could not write the file -> toggle here, at
+  //   the tap timestamp.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!intentReadyRef.current) return
+      try {
+        const requestedAt =
+          Storage.get(TIMER_TOGGLE_REQUEST_KEY, { shared: true }) || 0
+        if (requestedAt > lastToggleRequestRef.current) {
+          lastToggleRequestRef.current = requestedAt
+          const current = dataRef.current
+          if (current.active && requestedAt > current.active.startedAt) {
+            const next: PlayLogData = {
+              ...current,
+              active: toggledActive(current.active, requestedAt),
+            }
+            update(next)
+            void syncLiveActivity(next, true)
+            return
+          }
+        }
+        const changedAt =
+          Storage.get(TIMER_CHANGED_KEY, { shared: true }) || 0
+        if (changedAt > lastTimerChangedRef.current) {
+          lastTimerChangedRef.current = changedAt
+          void (async () => {
+            const fresh = await loadData()
+            dataRef.current = fresh
+            dataObs.setValue(fresh)
+            setData(fresh)
+            void syncLiveActivity(fresh, true)
+          })()
+        }
+      } catch (e) {
+        // Storage unavailable; timer data itself is unaffected.
+      }
+    }, 1000)
     return () => clearInterval(timer)
   }, [])
 
@@ -823,19 +902,6 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     return { tint: "#636366", fg: "white" }
   }
   return { tint: ACCENT, fg: "white" }
-}
-
-// Short display name for badges only; the stored platform value and the
-// theme-color detection keep using the original name.
-function platformDisplayName(platform: string): string {
-  return platform
-    .replace(/PC\s*\(\s*Steam\s*\)/gi, "Steam")
-    .replace(/Xbox Series [XS]\s*\|\s*[XS]/gi, "Xbox Series")
-    .replace(/Nintendo Switch/gi, "Switch")
-    .replace(/PlayStation Vita/gi, "PS Vita")
-    .replace(/PlayStation Portable/gi, "PSP")
-    .replace(/PlayStation\s*([0-9])/gi, "PS$1")
-    .replace(/PlayStation/gi, "PS")
 }
 
 function PlatformBadge({ platform }: { platform: string }) {
@@ -3378,7 +3444,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.6.5</Text>
+            <Text>0.7.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

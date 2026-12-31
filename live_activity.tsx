@@ -7,6 +7,7 @@
 //   paused   = show the frozen elapsedText instead
 
 import {
+  Button,
   Circle,
   HStack,
   Image,
@@ -17,8 +18,10 @@ import {
   Text,
   TimerIntervalLabel,
   VStack,
+  ZStack,
   type LiveActivityUIBuilder,
 } from "scripting"
+import { TogglePlayPauseIntent } from "./app_intents"
 
 export type PlayState = {
   title: string
@@ -67,7 +70,12 @@ function CoverThumb({
 function Elapsed({ state, font }: { state: PlayState; font?: number }) {
   if (state.paused) {
     return (
-      <Text monospaced font={font} fontWeight="semibold">
+      <Text
+        monospaced
+        font={font}
+        fontWeight="semibold"
+        foregroundStyle="secondaryLabel"
+      >
         {state.elapsedText}
       </Text>
     )
@@ -85,12 +93,32 @@ function Elapsed({ state, font }: { state: PlayState; font?: number }) {
   )
 }
 
+function PauseResumeButton({ state }: { state: PlayState }) {
+  return (
+    <Button buttonStyle="plain" intent={TogglePlayPauseIntent(undefined)}>
+      <ZStack frame={{ width: 44, height: 44 }}>
+        <Circle
+          fill="rgba(120,120,128,0.25)"
+          frame={{ width: 44, height: 44 }}
+        />
+        <Image
+          systemName={state.paused ? "play.fill" : "pause.fill"}
+          foregroundStyle="label"
+          font={17}
+          fontWeight="semibold"
+          offset={state.paused ? { x: 1.5, y: 0 } : undefined}
+        />
+      </ZStack>
+    </Button>
+  )
+}
+
 function ContentView(state: PlayState) {
   return (
-    <HStack spacing={12} padding={{ horizontal: 16, vertical: 12 }}>
-      <CoverThumb state={state} width={36} height={48} cornerRadius={6} />
-      <VStack alignment="leading" spacing={2}>
-        <Text fontWeight="semibold" lineLimit={1}>
+    <HStack spacing={14} padding={{ horizontal: 16, vertical: 14 }}>
+      <CoverThumb state={state} width={54} height={72} cornerRadius={8} />
+      <VStack alignment="leading" spacing={4} layoutPriority={1}>
+        <Text fontWeight="semibold" font={17} lineLimit={2}>
           {state.title}
         </Text>
         <HStack spacing={6}>
@@ -104,7 +132,10 @@ function ContentView(state: PlayState) {
         </HStack>
       </VStack>
       <Spacer />
-      <Elapsed state={state} font={20} />
+      <VStack alignment="trailing" spacing={8}>
+        <Elapsed state={state} font={22} />
+        <PauseResumeButton state={state} />
+      </VStack>
     </HStack>
   )
 }

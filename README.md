@@ -35,5 +35,6 @@ Scripting アプリ自体を削除するとデータも消える可能性があ�
 | `script.json` | Scripting プロジェクト定義 |
 | `index.tsx` | メインUI（フィード / ゲーム / 統計 / 設定） |
 | `live_activity.tsx` | Live Activity の表示定義 |
+| `app_intents.tsx` | Live Activity の一時停止/再開ボタン（App Intent） |
 | `core.ts` | データモデル・保存・集計・バックアップ |
 | `igdb.ts` | IGDB認証・検索・カバー取得（認証情報はKeychain） |
