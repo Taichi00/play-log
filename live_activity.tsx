@@ -149,16 +149,19 @@ function PauseResumeButton({ state }: { state: PlayState }) {
 }
 
 // Lock Screen / expanded layout: cover on the left; on the right,
-// the title on its own full-width line, then platform on the left
-// sharing the row band with the timer + pause/resume button pinned
-// to the trailing edge (vertically centered across rows 2-3).
+// the title on its own full-width line with the platform tucked
+// directly under it (one tight group), while the timer +
+// pause/resume button share that row band pinned to the trailing
+// edge. The band is top-aligned so the platform sits right below
+// the title instead of floating at the band's vertical center.
+// While paused the platform name is dropped: just 「一時停止中」.
 function ContentView(state: PlayState) {
   return (
     <HStack spacing={14} padding={{ horizontal: 16, vertical: 14 }}>
       <CoverThumb state={state} width={54} height={72} cornerRadius={8} />
       <VStack
         alignment="leading"
-        spacing={3}
+        spacing={2}
         layoutPriority={1}
         frame={{ maxWidth: "infinity", alignment: "leading" }}
       >
@@ -170,20 +173,14 @@ function ContentView(state: PlayState) {
         >
           {state.title}
         </Text>
-        <HStack
-          spacing={12}
-          alignment="center"
-          frame={{ maxWidth: "infinity" }}
-        >
-          <HStack spacing={6}>
+        <HStack spacing={12} alignment="top" frame={{ maxWidth: "infinity" }}>
+          <HStack spacing={6} padding={{ top: 3 }}>
             <Circle
-              fill={state.paused ? "systemGray" : "systemGreen"}
+              fill={state.paused ? "systemOrange" : "systemGreen"}
               frame={{ width: 8, height: 8 }}
             />
             <Text font={13} foregroundStyle="secondaryLabel" lineLimit={1}>
-              {state.paused
-                ? `一時停止中 ・ ${state.platform}`
-                : state.platform}
+              {state.paused ? "一時停止中" : state.platform}
             </Text>
           </HStack>
           <Spacer />
