@@ -1025,6 +1025,21 @@ function PlatformBadge({ platform }: { platform: string }) {
   )
 }
 
+// Threads風の相対時刻（「22分前」など）
+function fmtRelative(ts: number, now: number): string {
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000))
+  if (diffSec < 60) return "たった今"
+  const min = Math.floor(diffSec / 60)
+  if (min < 60) return `${min}分前`
+  const hour = Math.floor(min / 60)
+  if (hour < 24) return `${hour}時間前`
+  const day = Math.floor(hour / 24)
+  if (day === 1) return "昨日"
+  if (day < 7) return `${day}日前`
+  const d = new Date(ts)
+  return `${d.getMonth() + 1}/${d.getDate()}`
+}
+
 function PostRow({
   post,
   game,
@@ -1034,6 +1049,10 @@ function PostRow({
   fg,
   fg2,
   plainRow = false,
+  now,
+  connectTop = false,
+  connectBottom = false,
+  swipeDelete = false,
 }: {
   post: Post
   game?: Game
@@ -1043,26 +1062,56 @@ function PostRow({
   fg?: string
   fg2?: string
   plainRow?: boolean
+  now?: number
+  // 同じセッションの連続投稿を縦線でつなぐ（フィードのみ）
+  connectTop?: boolean
+  connectBottom?: boolean
+  swipeDelete?: boolean
 }) {
-  // Threads風: 左にカバー（アバター代わり）、右に太字のゲーム名＋
-  // グレーの機種/経過、本文15pt。詳細画面（showGame=false）では
-  // カバーと見出しを省き、本文と日時だけになる。
-  const meta =
-    showGame && game
-      ? platformDisplayName(game.platform) +
-        (post.elapsedSec != null
-          ? ` ・ 開始から${fmtClock(post.elapsedSec)}`
-          : "")
-      : null
+  // Threads風コンパクト: 左に丸みのある小カバー、右に太字のゲーム名＋
+  // 相対時刻、本文、下に機種・開始からの経過を小さく1行。
+  // 詳細画面（showGame=false）ではカバーと見出しを省く。
+  const subMeta = [
+    showGame && game ? platformDisplayName(game.platform) : null,
+    post.elapsedSec != null ? `開始から${fmtClock(post.elapsedSec)}` : null,
+    !showGame ? fmtDateTime(post.createdAt) : null,
+  ]
+    .filter(Boolean)
+    .join(" ・ ")
   return (
     <HStack
       alignment="top"
       spacing={10}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      padding={{ vertical: 6 }}
-      listRowSeparator={plainRow ? "hidden" : undefined}
+      padding={
+        plainRow
+          ? { vertical: 4 }
+          : { vertical: 5, horizontal: 16 }
+      }
+      // 分割線を画面幅いっぱいに伸ばすため行インセットを0にし、
+      // 左右の余白はpaddingで付ける。スレッドでつながる行の間は
+      // Threads同様に分割線を消して縦線だけにする。
+      listRowInsets={plainRow ? undefined : 0}
+      listRowSeparator={
+        plainRow || connectBottom ? "hidden" : undefined
+      }
       listRowBackground={
         plainRow ? <Rectangle fill="clear" /> : undefined
+      }
+      trailingSwipeActions={
+        swipeDelete
+          ? {
+              allowsFullSwipe: false,
+              actions: [
+                <Button
+                  title="削除"
+                  systemImage="trash"
+                  role="destructive"
+                  action={onDelete}
+                />,
+              ],
+            }
+          : undefined
       }
       contextMenu={{
         menuItems: (
@@ -1079,11 +1128,28 @@ function PostRow({
       }}
     >
       {showGame && game ? (
-        <CoverImage game={game} width={40} height={53} cornerRadius={10} />
+        <VStack
+          spacing={3}
+          frame={{ width: 36, maxHeight: "infinity" }}
+        >
+          {connectTop ? (
+            <Rectangle
+              fill="systemGray4"
+              frame={{ width: 2, height: 7 }}
+            />
+          ) : null}
+          <CoverImage game={game} width={36} height={48} cornerRadius={9} />
+          {connectBottom ? (
+            <Rectangle
+              fill="systemGray4"
+              frame={{ width: 2, maxHeight: "infinity" }}
+            />
+          ) : null}
+        </VStack>
       ) : null}
       <VStack
         alignment="leading"
-        spacing={3}
+        spacing={2}
         frame={{ maxWidth: "infinity", alignment: "leading" }}
       >
         {showGame && game ? (
@@ -1092,29 +1158,29 @@ function PostRow({
               font={15}
               fontWeight="semibold"
               lineLimit={1}
+              truncationMode="tail"
               foregroundStyle={fg}
             >
               {game.title}
             </Text>
+            <Spacer />
             <Text
               font={13}
               lineLimit={1}
               foregroundStyle={fg2 ?? "secondaryLabel"}
             >
-              {meta}
+              {fmtRelative(post.createdAt, now ?? Date.now())}
             </Text>
-            <Spacer />
           </HStack>
         ) : null}
         <Text font={15} foregroundStyle={fg}>
           {post.text}
         </Text>
-        <Text font={12} foregroundStyle={fg2 ?? "secondaryLabel"}>
-          {fmtDateTime(post.createdAt)}
-          {!showGame && post.elapsedSec != null
-            ? ` ・ 開始から${fmtClock(post.elapsedSec)}`
-            : ""}
-        </Text>
+        {subMeta ? (
+          <Text font={12} foregroundStyle={fg2 ?? "secondaryLabel"}>
+            {subMeta}
+          </Text>
+        ) : null}
       </VStack>
     </HStack>
   )
@@ -1153,219 +1219,270 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         (gameLastPlayedAt(data, a.id) || a.createdAt)
     )
     .slice(0, 5)
+  const deletePost = (post: Post) => {
+    void (async () => {
+      if (await confirmDelete("この投稿を削除します。")) {
+        ctx.update({
+          ...ctx.data,
+          posts: ctx.data.posts.filter((p) => p.id !== post.id),
+        })
+      }
+    })()
+  }
 
   return (
-    <NavigationStack>
-      <List
-        listStyle="plain"
-        navigationTitle="PlayLog"
-        safeAreaInset={miniPlayerInset(!!data.active)}
-        sheet={{
-          isPresented: editingPost !== null,
-          onChanged: (presented: boolean) => {
-            if (!presented) setEditingPost(null)
-          },
-          content: editingPost ? (
-            <EditPostSheet
-              key={editingPost.id}
-              post={editingPost}
-              onSave={(text) => {
-                ctx.update({
-                  ...data,
-                  posts: data.posts.map((p) =>
-                    p.id === editingPost.id ? { ...p, text } : p
-                  ),
-                })
-                setEditingPost(null)
-              }}
-              onClose={() => setEditingPost(null)}
-            />
-          ) : (
-            <Text> </Text>
-          ),
-        }}
-      >
-        {/* Threadsのコンポーザ風: カバー＋ゲーム名/状態＋複数行入力、
-            右下に丸い投稿ボタン。プレイ中ゲームへ自動で紐づく。 */}
-        <Section>
-          <HStack
-            alignment="top"
-            spacing={10}
-            frame={{ maxWidth: "infinity", alignment: "leading" }}
-            padding={{ vertical: 6 }}
-          >
-            {activeGame ? (
-              <CoverImage
-                game={activeGame}
-                width={40}
-                height={53}
-                cornerRadius={10}
+    <ZStack alignment="bottom">
+      <NavigationStack>
+        <List
+          listStyle="plain"
+          navigationTitle="PlayLog"
+          navigationBarTitleDisplayMode="inline"
+          // 浮遊する投稿バー（＋計測中はミニプレイヤー）に
+          // リスト末尾が隠れないための下部余白
+          safeAreaInset={{
+            bottom: {
+              spacing: 0,
+              content: (
+                <Spacer frame={{ height: data.active ? 172 : 88 }} />
+              ),
+            },
+          }}
+          sheet={{
+            isPresented: editingPost !== null,
+            onChanged: (presented: boolean) => {
+              if (!presented) setEditingPost(null)
+            },
+            content: editingPost ? (
+              <EditPostSheet
+                key={editingPost.id}
+                post={editingPost}
+                onSave={(text) => {
+                  ctx.update({
+                    ...data,
+                    posts: data.posts.map((p) =>
+                      p.id === editingPost.id ? { ...p, text } : p
+                    ),
+                  })
+                  setEditingPost(null)
+                }}
+                onClose={() => setEditingPost(null)}
               />
             ) : (
-              <ZStack frame={{ width: 40, height: 53 }}>
-                <RoundedRectangle
-                  fill="systemGray5"
-                  frame={{ width: 40, height: 53 }}
-                  cornerRadius={10}
-                />
-                <Image
-                  systemName="gamecontroller.fill"
-                  font={16}
+              <Text> </Text>
+            ),
+          }}
+        >
+          {!data.active && recentGames.length ? (
+            <Section
+              header={
+                <Text
+                  font={13}
+                  fontWeight="semibold"
                   foregroundStyle="secondaryLabel"
-                />
-              </ZStack>
-            )}
-            <VStack
-              alignment="leading"
-              spacing={3}
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
+                >
+                  最近遊んだゲームから開始
+                </Text>
+              }
             >
-              {data.active && activeGame ? (
-                <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
-                  <Text font={15} fontWeight="semibold" lineLimit={1}>
-                    {activeGame.title}
-                  </Text>
-                  <Text
-                    font={13}
-                    lineLimit={1}
-                    foregroundStyle={
-                      isPaused(data.active)
-                        ? "systemOrange"
-                        : "secondaryLabel"
-                    }
+              {(recentExpanded ? recentGames : recentGames.slice(0, 1)).map(
+                (game) => (
+                  <HStack
+                    key={game.id}
+                    spacing={10}
+                    frame={{ maxWidth: "infinity", alignment: "leading" }}
+                    padding={{ vertical: 5, horizontal: 16 }}
+                    listRowInsets={0}
+                    contentShape={{ type: "rect", cornerRadius: 0 }}
+                    onTapGesture={() => ctx.openGameDetail(game.id)}
                   >
-                    {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
-                    {fmtClock(activeElapsedSec(data.active, ctx.now))}
+                    <CoverImage
+                      game={game}
+                      width={36}
+                      height={48}
+                      cornerRadius={9}
+                    />
+                    <VStack alignment="leading" spacing={2}>
+                      <Text font={15} fontWeight="semibold" lineLimit={1}>
+                        {game.title}
+                      </Text>
+                      <Text font={13} foregroundStyle="secondaryLabel">
+                        {platformDisplayName(game.platform)} ・ 累計
+                        {fmtDuration(gameTotalSec(data, game.id))}
+                      </Text>
+                    </VStack>
+                    <Spacer />
+                    <CircleIconButton
+                      systemImage="play.fill"
+                      action={() => ctx.startTimer(game.id)}
+                    />
+                  </HStack>
+                )
+              )}
+              {recentGames.length > 1 ? (
+                <HStack
+                  spacing={4}
+                  frame={{ maxWidth: "infinity", alignment: "center" }}
+                  padding={{ vertical: 5, horizontal: 16 }}
+                  listRowInsets={0}
+                  contentShape={{ type: "rect", cornerRadius: 0 }}
+                  onTapGesture={() =>
+                    withAnimation(Animation.smooth({ duration: 0.35 }), () =>
+                      setRecentExpanded((expanded) => !expanded)
+                    )
+                  }
+                >
+                  <Text font={14} fontWeight="semibold" foregroundStyle={ACCENT}>
+                    {recentExpanded ? "閉じる" : "もっと表示"}
                   </Text>
-                  <Spacer />
+                  <Image
+                    systemName={recentExpanded ? "chevron.up" : "chevron.down"}
+                    font={12}
+                    fontWeight="semibold"
+                    foregroundStyle={ACCENT}
+                  />
                 </HStack>
               ) : null}
-              {/* axis="vertical"で改行可能にし、行数に応じて高さが伸びる
-                  （投稿編集シートと同じ方式）。送信は右下のボタンから。 */}
-              <TextField
-                title=""
-                value={draft}
-                onChanged={setDraft}
-                prompt={
-                  data.active
-                    ? "今思ったことをそのまま…"
-                    : "プレイを開始すると投稿できます"
-                }
-                disabled={!data.active}
-                axis="vertical"
-                lineLimit={{ min: 1, max: 6 }}
-              />
-              <HStack frame={{ maxWidth: "infinity" }}>
-                <Spacer />
-                <CircleIconButton
-                  systemImage="arrow.up"
-                  disabled={!data.active || !draft.trim()}
-                  action={() => {
-                    ctx.addPost(draft)
-                    setDraft("")
-                  }}
-                />
-              </HStack>
-            </VStack>
-          </HStack>
-        </Section>
+            </Section>
+          ) : null}
 
-        {!data.active && recentGames.length ? (
-          <Section
-            header={
-              <Text font={13} fontWeight="semibold" foregroundStyle="secondaryLabel">
-                最近遊んだゲームから開始
-              </Text>
-            }
-          >
-            {(recentExpanded ? recentGames : recentGames.slice(0, 1)).map(
-              (game) => (
-                <HStack
-                  key={game.id}
-                  spacing={10}
-                  frame={{ maxWidth: "infinity", alignment: "leading" }}
-                  padding={{ vertical: 4 }}
-                  contentShape={{ type: "rect", cornerRadius: 0 }}
-                  onTapGesture={() => ctx.openGameDetail(game.id)}
-                >
-                  <CoverImage
-                    game={game}
-                    width={40}
-                    height={53}
-                    cornerRadius={10}
+          <Section>
+            {posts.length ? (
+              posts.map((post, i) => {
+                // 同じセッションの連続投稿は縦線でつないでスレッド感を出す
+                const prev = posts[i - 1]
+                const next = posts[i + 1]
+                const sameSession = (other?: Post) =>
+                  !!post.sessionId &&
+                  !!other &&
+                  other.sessionId === post.sessionId
+                return (
+                  <PostRow
+                    key={post.id}
+                    post={post}
+                    game={gameById.get(post.gameId)}
+                    showGame={true}
+                    now={ctx.now}
+                    connectTop={sameSession(prev)}
+                    connectBottom={sameSession(next)}
+                    swipeDelete
+                    onEdit={() => setEditingPost(post)}
+                    onDelete={() => deletePost(post)}
                   />
-                  <VStack alignment="leading" spacing={3}>
-                    <Text font={15} fontWeight="semibold" lineLimit={1}>
-                      {game.title}
-                    </Text>
-                    <Text font={13} foregroundStyle="secondaryLabel">
-                      {platformDisplayName(game.platform)} ・ 累計
-                      {fmtDuration(gameTotalSec(data, game.id))}
-                    </Text>
-                  </VStack>
-                  <Spacer />
-                  <CircleIconButton
-                    systemImage="play.fill"
-                    action={() => ctx.startTimer(game.id)}
-                  />
-                </HStack>
-              )
-            )}
-            {recentGames.length > 1 ? (
-              <HStack
-                spacing={4}
-                frame={{ maxWidth: "infinity", alignment: "center" }}
-                padding={{ vertical: 4 }}
-                contentShape={{ type: "rect", cornerRadius: 0 }}
-                onTapGesture={() =>
-                  withAnimation(Animation.smooth({ duration: 0.35 }), () =>
-                    setRecentExpanded((expanded) => !expanded)
-                  )
-                }
+                )
+              })
+            ) : (
+              <Text
+                foregroundStyle="secondaryLabel"
+                padding={{ vertical: 5, horizontal: 16 }}
+                listRowInsets={0}
               >
-                <Text font={14} fontWeight="semibold" foregroundStyle={ACCENT}>
-                  {recentExpanded ? "閉じる" : "もっと表示"}
-                </Text>
-                <Image
-                  systemName={recentExpanded ? "chevron.up" : "chevron.down"}
-                  font={12}
+                まだ投稿がありません。ゲームを始めて、思ったことを残してみよう。
+              </Text>
+            )}
+          </Section>
+        </List>
+      </NavigationStack>
+
+      {/* 投稿バーはリストの要素ではなく、glassEffectで下部に浮かせる。
+          計測中はミニプレイヤー（下から60pt・高さ約68pt）の上に積む。
+          キーボード表示時はセーフエリアに追従して持ち上がる想定。 */}
+      <VStack
+        padding={{
+          bottom: data.active ? 138 : 68,
+          horizontal: 12,
+        }}
+        animation={{
+          animation: Animation.smooth({ duration: 0.35 }),
+          value: data.active ? "active" : "idle",
+        }}
+      >
+        <HStack
+          alignment="bottom"
+          spacing={10}
+          frame={{ maxWidth: "infinity", alignment: "leading" }}
+          padding={{ horizontal: 12, vertical: 10 }}
+          glassEffect={{
+            glass: UIGlass.regular().interactive(),
+            shape: { type: "rect", cornerRadius: 24 },
+          }}
+        >
+          {activeGame ? (
+            <CoverImage
+              game={activeGame}
+              width={30}
+              height={40}
+              cornerRadius={7}
+            />
+          ) : (
+            <ZStack frame={{ width: 30, height: 40 }}>
+              <RoundedRectangle
+                fill="systemGray5"
+                frame={{ width: 30, height: 40 }}
+                cornerRadius={7}
+              />
+              <Image
+                systemName="gamecontroller.fill"
+                font={14}
+                foregroundStyle="secondaryLabel"
+              />
+            </ZStack>
+          )}
+          <VStack
+            alignment="leading"
+            spacing={2}
+            frame={{ maxWidth: "infinity", alignment: "leading" }}
+          >
+            {data.active && activeGame ? (
+              <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
+                <Text
+                  font={13}
                   fontWeight="semibold"
-                  foregroundStyle={ACCENT}
-                />
+                  lineLimit={1}
+                  truncationMode="tail"
+                >
+                  {activeGame.title}
+                </Text>
+                <Text
+                  font={12}
+                  lineLimit={1}
+                  foregroundStyle={
+                    isPaused(data.active) ? "systemOrange" : "secondaryLabel"
+                  }
+                >
+                  {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
+                  {fmtClock(activeElapsedSec(data.active, ctx.now))}
+                </Text>
+                <Spacer />
               </HStack>
             ) : null}
-          </Section>
-        ) : null}
-
-        <Section>
-          {posts.length ? (
-            posts.map((post) => (
-              <PostRow
-                key={post.id}
-                post={post}
-                game={gameById.get(post.gameId)}
-                showGame={true}
-                onEdit={() => setEditingPost(post)}
-                onDelete={() => {
-                  void (async () => {
-                    if (await confirmDelete("この投稿を削除します。")) {
-                      ctx.update({
-                        ...ctx.data,
-                        posts: ctx.data.posts.filter((p) => p.id !== post.id),
-                      })
-                    }
-                  })()
-                }}
-              />
-            ))
-          ) : (
-            <Text foregroundStyle="secondaryLabel">
-              まだ投稿がありません。ゲームを始めて、思ったことを残してみよう。
-            </Text>
-          )}
-        </Section>
-      </List>
-    </NavigationStack>
+            {/* axis="vertical"で改行可能にし、行数に応じてバーが伸びる。
+                送信は右の丸ボタンから。 */}
+            <TextField
+              title=""
+              value={draft}
+              onChanged={setDraft}
+              prompt={
+                data.active
+                  ? "今思ったことをそのまま…"
+                  : "プレイを開始すると投稿できます"
+              }
+              disabled={!data.active}
+              axis="vertical"
+              lineLimit={{ min: 1, max: 6 }}
+            />
+          </VStack>
+          <CircleIconButton
+            systemImage="arrow.up"
+            size={36}
+            disabled={!data.active || !draft.trim()}
+            action={() => {
+              ctx.addPost(draft)
+              setDraft("")
+            }}
+          />
+        </HStack>
+      </VStack>
+    </ZStack>
   )
 }
 
@@ -3683,7 +3800,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.8.0</Text>
+            <Text>0.8.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
