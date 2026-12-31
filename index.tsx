@@ -1458,8 +1458,8 @@ function GameGrid({
   namespace?: any
 }) {
   const { data } = ctx
-  // Cell width assumes a 402pt screen: 402 - 10*2 (page padding)
-  // - 8*2 (column spacing) = 366, / 3 columns = 122.
+  // Cell width assumes a 402pt screen: 402 - 16*2 (page padding)
+  // - 8*2 (column spacing) = 354, / 3 columns = 118.
   return (
     <LazyVGrid
       spacing={14}
@@ -1480,7 +1480,7 @@ function GameGrid({
           <VStack
             alignment="leading"
             spacing={6}
-            frame={{ width: 122 }}
+            frame={{ width: 118 }}
             contentShape={{ type: "rect", cornerRadius: 10 }}
           >
             <ZStack
@@ -1489,7 +1489,7 @@ function GameGrid({
                 namespace ? { id: game.id, namespace } : undefined
               }
             >
-              <CoverImage game={game} width={122} height={163} cornerRadius={10} />
+              <CoverImage game={game} width={118} height={157} cornerRadius={10} />
               {data.active && data.active.gameId === game.id ? (
                 <Text
                   font={9}
@@ -1509,7 +1509,7 @@ function GameGrid({
               foregroundStyle="label"
               lineLimit={2}
               multilineTextAlignment="leading"
-              frame={{ width: 122, height: 34, alignment: "topLeading" }}
+              frame={{ width: 118, height: 34, alignment: "topLeading" }}
             >
               {game.title}
             </Text>
@@ -1715,7 +1715,7 @@ function FilteredGamesPage({
       >
         <VStack
           spacing={16}
-          padding={{ horizontal: 10, vertical: 16 }}
+          padding={{ horizontal: 16, vertical: 16 }}
           frame={{ maxWidth: "infinity" }}
         >
           {games.length ? (
@@ -1798,7 +1798,7 @@ function GamesList({ ctx, namespace }: { ctx: Ctx; namespace?: any }) {
         >
           <VStack
             spacing={16}
-            padding={{ horizontal: 10, vertical: 16 }}
+            padding={{ horizontal: 16, vertical: 16 }}
             frame={{ maxWidth: "infinity" }}
           >
             {!searching ? (
@@ -3178,7 +3178,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.4</Text>
+            <Text>0.5.5</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
