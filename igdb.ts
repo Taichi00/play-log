@@ -262,6 +262,81 @@ export async function searchGames(term: string): Promise<IgdbCandidate[]> {
   return candidates
 }
 
+export type CoverCandidate = {
+  imageId: string
+  url: string // t_cover_big_2x
+  label: string // 日本版 / 通常版 / ヨーロッパ版 / アートワーク など
+  width?: number
+  height?: number
+}
+
+// game_localizations region numbers confirmed so far: 2 = Korea,
+// 3 = Japan, 4 = Europe. Anything else gets a neutral label instead of
+// guessing a country name.
+function regionLabel(region: number): string {
+  if (region === 2) return "韓国版"
+  if (region === 3) return "日本版"
+  if (region === 4) return "ヨーロッパ版"
+  return `リージョン${region}版`
+}
+
+// All cover choices for a game: localized covers (Japan first), the
+// default cover, then artworks. Deduplicated by image_id, keeping the
+// highest-priority label.
+export async function fetchCoverCandidates(
+  igdbId: number
+): Promise<CoverCandidate[]> {
+  const [gameRows, locs] = await Promise.all([
+    igdbQuery(
+      "games",
+      "fields cover.image_id, cover.width, cover.height, " +
+        "artworks.image_id, artworks.width, artworks.height; " +
+        `where id = ${igdbId}; limit 1;`
+    ),
+    igdbQuery(
+      "game_localizations",
+      "fields region, cover.image_id, cover.width, cover.height; " +
+        `where game = ${igdbId}; limit 50;`
+    ).catch(() => [] as any[]),
+  ])
+  const game = gameRows[0] || {}
+  const candidates: CoverCandidate[] = []
+  const seen = new Set<string>()
+  const add = (image: any, label: string): boolean => {
+    const imageId = image && image.image_id
+    const url = coverUrlFromImageId(imageId)
+    if (!imageId || !url || seen.has(imageId)) return false
+    seen.add(imageId)
+    candidates.push({
+      imageId,
+      url,
+      label,
+      width: typeof image.width === "number" ? image.width : undefined,
+      height: typeof image.height === "number" ? image.height : undefined,
+    })
+    return true
+  }
+  const sortedLocs = [...locs]
+    .filter((loc: any) => loc && typeof loc.region === "number")
+    .sort((a: any, b: any) =>
+      a.region === 3 ? -1 : b.region === 3 ? 1 : a.region - b.region
+    )
+  for (const loc of sortedLocs) add(loc.cover, regionLabel(loc.region))
+  add(game.cover, "通常版")
+  const artworks = Array.isArray(game.artworks) ? game.artworks : []
+  let artworkCount = 0
+  for (const art of artworks) {
+    // Number by position among added artworks so dedupe leaves no gaps;
+    // a lone artwork candidate gets the plain label below.
+    if (add(art, `アートワーク${artworkCount + 1}`)) artworkCount++
+  }
+  if (artworkCount === 1) {
+    const only = candidates[candidates.length - 1]
+    if (only) only.label = "アートワーク"
+  }
+  return candidates
+}
+
 // Downloads a cover image into Documents/PlayLog/covers/ and returns the
 // file name. Returns undefined when there is no URL or download fails;
 // the game still registers and can show the remote URL.

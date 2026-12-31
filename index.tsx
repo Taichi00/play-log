@@ -16,7 +16,9 @@ import {
   HStack,
   Image,
   LabeledContent,
+  LazyVGrid,
   List,
+  Menu,
   Navigation,
   NamespaceReader,
   NavigationLink,
@@ -26,6 +28,7 @@ import {
   Rectangle,
   RoundedRectangle,
   Script,
+  ScrollView,
   Section,
   SecureField,
   Spacer,
@@ -33,6 +36,8 @@ import {
   TabView,
   Text,
   TextField,
+  Toolbar,
+  ToolbarItem,
   VStack,
   ZStack,
   DatePicker,
@@ -67,9 +72,11 @@ import {
   uid,
 } from "./core"
 import {
+  CoverCandidate,
   IgdbCandidate,
   clearCredentials,
   downloadCover,
+  fetchCoverCandidates,
   getCredentials,
   hasCredentials,
   hiResCoverUrl,
@@ -1030,8 +1037,13 @@ function GameDetail({
   const [editingSession, setEditingSession] = useState<Session | null>(null)
   const [showManual, setShowManual] = useState(false)
   const [editingPost, setEditingPost] = useState<Post | null>(null)
+  const [showCoverPicker, setShowCoverPicker] = useState(false)
   const coverFile = game ? coverPath(game) : undefined
-  const coverKey = coverFile || game?.coverUrl
+  const coverUrl = game?.coverUrl
+  // Include coverUrl in the key: changing the cover overwrites the same
+  // local file, so the path alone would not retrigger theme extraction.
+  const coverKey =
+    coverFile || coverUrl ? `${coverFile || ""}|${coverUrl || ""}` : undefined
   const [theme, setTheme] = useState<CoverTheme | null>(() =>
     coverKey ? coverColorCache.get(coverKey) ?? null : null
   )
@@ -1042,12 +1054,13 @@ function GameDetail({
       setTheme(cached)
       return
     }
+    setTheme(null)
     let alive = true
     void (async () => {
       try {
         const image = coverFile
           ? await UIImage.fromFile(coverFile)
-          : await UIImage.fromURL(coverKey)
+          : await UIImage.fromURL(coverUrl)
         const palette = image?.dominantColors?.(8) ?? []
         const picked = pickArtworkTheme(palette)
         if (picked) {
@@ -1115,16 +1128,41 @@ function GameDetail({
             }
           : undefined
       }
+      toolbar={
+        <Toolbar>
+          <ToolbarItem placement="topBarTrailing">
+            <Menu title="" systemImage="ellipsis">
+              <Button
+                title="カバー画像を変更"
+                systemImage="photo"
+                action={() => setShowCoverPicker(true)}
+              />
+            </Menu>
+          </ToolbarItem>
+        </Toolbar>
+      }
       sheet={{
-        isPresented: showManual || editingSession !== null || editingPost !== null,
+        isPresented:
+          showManual ||
+          editingSession !== null ||
+          editingPost !== null ||
+          showCoverPicker,
         onChanged: (presented: boolean) => {
           if (!presented) {
             setShowManual(false)
             setEditingSession(null)
             setEditingPost(null)
+            setShowCoverPicker(false)
           }
         },
-        content: editingPost ? (
+        content: showCoverPicker ? (
+          <CoverPickerSheet
+            key={game.id}
+            ctx={ctx}
+            game={game}
+            onClose={() => setShowCoverPicker(false)}
+          />
+        ) : editingPost ? (
           <EditPostSheet
             key={editingPost.id}
             post={editingPost}
@@ -1187,6 +1225,7 @@ function GameDetail({
         >
           <ZStack>
             <CoverImage
+              key={game.coverUrl || "no-cover"}
               game={game}
               width={200}
               height={266}
@@ -1419,6 +1458,174 @@ function GameDetail({
       </Section>
       </List>
     </ZStack>
+  )
+}
+
+// ---------- cover picker (game detail toolbar menu) ----------
+
+function CoverPickerSheet({
+  ctx,
+  game,
+  onClose,
+}: {
+  ctx: Ctx
+  game: Game
+  onClose: () => void
+}) {
+  const [candidates, setCandidates] = useState<CoverCandidate[] | null>(null)
+  const [message, setMessage] = useState("")
+  const [applying, setApplying] = useState<string | null>(null)
+  const currentUrl = hiResCoverUrl(game.coverUrl) || game.coverUrl
+
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      if (!game.igdbId) {
+        setMessage(
+          "手入力で登録したゲームのため、カバー候補を取得できません。IGDB検索から登録したゲームで使えます。"
+        )
+        setCandidates([])
+        return
+      }
+      if (!hasCredentials()) {
+        setMessage(
+          "カバー候補の取得には設定画面でIGDBのClient IDとClient Secretの入力が必要です。"
+        )
+        setCandidates([])
+        return
+      }
+      try {
+        const found = await fetchCoverCandidates(game.igdbId)
+        if (!alive) return
+        setCandidates(found)
+        if (!found.length) {
+          setMessage("このゲームのカバー候補が見つかりませんでした。")
+        }
+      } catch (e) {
+        if (!alive) return
+        setCandidates([])
+        setMessage(String(e instanceof Error ? e.message : e))
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [game.id])
+
+  async function apply(candidate: CoverCandidate) {
+    if (applying) return
+    if (candidate.url === currentUrl) {
+      onClose()
+      return
+    }
+    setApplying(candidate.url)
+    setMessage("")
+    const file = await downloadCover(candidate.url, game.id)
+    if (!file) {
+      setApplying(null)
+      setMessage("画像のダウンロードに失敗しました。もう一度試してください。")
+      return
+    }
+    // Local cover file was overwritten in place; drop cached artwork
+    // colors so the detail background is re-extracted from the new cover.
+    coverColorCache.clear()
+    ctx.update({
+      ...ctx.data,
+      games: ctx.data.games.map((g) =>
+        g.id === game.id ? { ...g, coverUrl: candidate.url, coverFile: file } : g
+      ),
+    })
+    onClose()
+  }
+
+  return (
+    <NavigationStack>
+      <ScrollView
+        navigationTitle="カバー画像を変更"
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: <Button title="閉じる" action={onClose} />,
+        }}
+      >
+        <VStack spacing={12} padding={16} frame={{ maxWidth: "infinity" }}>
+          {candidates === null ? (
+            <VStack spacing={10} padding={{ top: 40, bottom: 40 }}>
+              <ProgressView />
+              <Text font={13} foregroundStyle="secondaryLabel">
+                候補を取得中…
+              </Text>
+            </VStack>
+          ) : candidates.length ? (
+            <LazyVGrid
+              spacing={14}
+              columns={[
+                { size: { type: "flexible" } },
+                { size: { type: "flexible" } },
+                { size: { type: "flexible" } },
+              ]}
+            >
+              {candidates.map((candidate) => {
+                const isCurrent = candidate.url === currentUrl
+                const isApplying = applying === candidate.url
+                return (
+                  <Button
+                    key={candidate.imageId}
+                    buttonStyle="plain"
+                    disabled={applying !== null}
+                    action={() => void apply(candidate)}
+                  >
+                    <VStack spacing={6}>
+                      <ZStack>
+                        <Image
+                          imageUrl={candidate.url}
+                          resizable
+                          scaleToFill
+                          frame={{ width: 104, height: 139 }}
+                          clipShape={{ type: "rect", cornerRadius: 8 }}
+                          placeholder={
+                            <RoundedRectangle
+                              fill="systemGray5"
+                              frame={{ width: 104, height: 139 }}
+                              cornerRadius={8}
+                            />
+                          }
+                        />
+                        {isCurrent ? (
+                          <RoundedRectangle
+                            fill="clear"
+                            stroke={{
+                              shapeStyle: ACCENT,
+                              strokeStyle: { lineWidth: 3 },
+                            }}
+                            frame={{ width: 104, height: 139 }}
+                            cornerRadius={8}
+                          />
+                        ) : null}
+                        {isApplying ? <ProgressView /> : null}
+                      </ZStack>
+                      <Text
+                        font={12}
+                        fontWeight={isCurrent ? "bold" : "regular"}
+                        foregroundStyle={isCurrent ? ACCENT : "secondaryLabel"}
+                      >
+                        {isCurrent
+                          ? `${candidate.label} ✓ 使用中`
+                          : candidate.label}
+                      </Text>
+                    </VStack>
+                  </Button>
+                )
+              })}
+            </LazyVGrid>
+          ) : null}
+          {message ? (
+            <Text font={13} foregroundStyle="secondaryLabel">
+              {message}
+            </Text>
+          ) : null}
+        </VStack>
+      </ScrollView>
+    </NavigationStack>
   )
 }
 
