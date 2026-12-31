@@ -231,6 +231,9 @@ type Ctx = {
   discardTimer: () => void
   addPost: (text: string) => void
   openPlaying: () => void
+  // 確認ダイアログ付きゲーム削除（詳細/一覧スワイプ/長押しメニュー共通）。
+  // タイマー計測中は理由を表示して削除しない。
+  requestDeleteGame: (game: Game) => void
 }
 
 function App() {
@@ -495,6 +498,42 @@ function App() {
     update({ ...current, posts: [post, ...current.posts] })
   }
 
+  // ゲーム削除の共通処理。詳細画面・一覧の左スワイプ・長押しメニュー
+  // すべてここを通るので、ガードと確認文言がずれない。
+  async function requestDeleteGame(game: Game) {
+    const showActiveAlert = async () => {
+      await Dialog.alert({
+        title: "計測中です",
+        message:
+          "このゲームのタイマーが動いています。終了または破棄してから削除してください。",
+      }).catch(() => {})
+    }
+    if (dataRef.current.active?.gameId === game.id) {
+      await showActiveAlert()
+      return
+    }
+    if (
+      !(await confirmDelete(
+        `「${game.title}」と、そのセッション・投稿をすべて削除します。`
+      ))
+    ) {
+      return
+    }
+    // 確認ダイアログ表示中に計測が始まっていた場合に備えて再チェックし、
+    // 削除対象も最新のデータから引く。
+    const current = dataRef.current
+    if (current.active?.gameId === game.id) {
+      await showActiveAlert()
+      return
+    }
+    update({
+      ...current,
+      games: current.games.filter((g) => g.id !== game.id),
+      sessions: current.sessions.filter((s) => s.gameId !== game.id),
+      posts: current.posts.filter((p) => p.gameId !== game.id),
+    })
+  }
+
   const ctx: Ctx = {
     data,
     now,
@@ -508,6 +547,9 @@ function App() {
     openPlaying: () => {
       setPlayingOpenCount((count) => count + 1)
       setShowPlaying(true)
+    },
+    requestDeleteGame: (game) => {
+      void requestDeleteGame(game)
     },
   }
 
@@ -1314,6 +1356,39 @@ function gamesToolbar(ctx: Ctx, onAdd?: () => void) {
   )
 }
 
+// 長押しメニュー（リスト行・グリッドセル共通）。削除は確認ダイアログ
+// 付きの共通処理を通る。計測中ゲームでもメニュー自体は出し、削除を
+// 選んだ時点で理由を表示する（詳細画面と同じ挙動）。
+function gameContextMenu(ctx: Ctx, game: Game) {
+  const { data } = ctx
+  const isActive = data.active?.gameId === game.id
+  return {
+    menuItems: (
+      <Group>
+        {isActive ? (
+          <Button
+            title="プレイ中画面を開く"
+            systemImage="play.circle"
+            action={ctx.openPlaying}
+          />
+        ) : !data.active ? (
+          <Button
+            title="プレイ開始"
+            systemImage="play.fill"
+            action={() => ctx.startTimer(game.id)}
+          />
+        ) : null}
+        <Button
+          title="削除"
+          systemImage="trash"
+          role="destructive"
+          action={() => ctx.requestDeleteGame(game)}
+        />
+      </Group>
+    ),
+  }
+}
+
 function GameRow({
   ctx,
   game,
@@ -1329,6 +1404,19 @@ function GameRow({
       destination={
         <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
       }
+      contextMenu={gameContextMenu(ctx, game)}
+      trailingSwipeActions={{
+        // フルスワイプでは発火させず、ボタンをタップして確認ダイアログへ。
+        allowsFullSwipe: false,
+        actions: [
+          <Button
+            title="削除"
+            systemImage="trash"
+            role="destructive"
+            action={() => ctx.requestDeleteGame(game)}
+          />,
+        ],
+      }}
     >
       <HStack spacing={12}>
         <ZStack
@@ -1387,6 +1475,7 @@ function GameGrid({
           destination={
             <GameDetail ctx={ctx} gameId={game.id} namespace={namespace} />
           }
+          contextMenu={gameContextMenu(ctx, game)}
         >
           <VStack
             alignment="leading"
@@ -2270,32 +2359,7 @@ function GameDetail({
                 : "rgba(255,59,48,0.12)"
             }
             fg="#ff453a"
-            action={() => {
-            void (async () => {
-              if (ctx.data.active && ctx.data.active.gameId === gameId) {
-                await Dialog.alert({
-                  title: "計測中です",
-                  message:
-                    "このゲームのタイマーが動いています。終了または破棄してから削除してください。",
-                }).catch(() => {})
-                return
-              }
-              if (
-                await confirmDelete(
-                  `「${game.title}」と、そのセッション・投稿をすべて削除します。`
-                )
-              ) {
-                ctx.update({
-                  ...ctx.data,
-                  games: ctx.data.games.filter((g) => g.id !== gameId),
-                  sessions: ctx.data.sessions.filter(
-                    (s) => s.gameId !== gameId
-                  ),
-                  posts: ctx.data.posts.filter((p) => p.gameId !== gameId),
-                })
-              }
-            })()
-            }}
+            action={() => ctx.requestDeleteGame(game)}
           />
         </HStack>
       </Section>
@@ -3114,7 +3178,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.5.3</Text>
+            <Text>0.5.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
