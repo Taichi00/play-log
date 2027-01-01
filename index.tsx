@@ -788,7 +788,10 @@ function App() {
     openGameDetail: (gameId) => {
       // pathを組み直して詳細を最前面にする。既に別の詳細や絞り込みを
       // 開いていても二重に積まず、戻る先は「すべてのゲーム」になる。
-      gamesPath.setValue(["all", `game:${gameId}`])
+      // フィード経由では遷移元カバーが画面に無いため、ズーム遷移を
+      // 無効化した詳細（game-nozoom）を開く。戻るジェスチャーで
+      // 遷移が破綻して落ちる問題への対策。
+      gamesPath.setValue(["all", `game-nozoom:${gameId}`])
       selection.setValue("games")
     },
     requestDeleteGame: (game) => {
@@ -2883,7 +2886,8 @@ function AllGamesPage({
 
 // Games-tab root: entry list + path-based destination routing.
 // Pages: "all", "values:<kind>", "filtered:<kind>:<value>",
-// "game:<id>". The add-game button lives on the all-games page
+// "game:<id>", "game-nozoom:<id>" (feed entry, no zoom transition).
+// The add-game button lives on the all-games page
 // (the initial view), so the root needs no toolbar.
 function GamesRoot({
   ctx,
@@ -2940,6 +2944,16 @@ function GamesRoot({
                   />
                 )
               }
+              if (page.startsWith("game-nozoom:")) {
+                return (
+                  <GameDetail
+                    ctx={ctx}
+                    gameId={page.slice("game-nozoom:".length)}
+                    namespace={namespace}
+                    zoom={false}
+                  />
+                )
+              }
               return (
                 <GameDetail
                   ctx={ctx}
@@ -2977,10 +2991,13 @@ function GameDetail({
   ctx,
   gameId,
   namespace,
+  zoom = true,
 }: {
   ctx: Ctx
   gameId: string
   namespace?: any
+  // フィード経由（遷移元カバーが画面に無い）ではズーム遷移を付けない
+  zoom?: boolean
 }) {
   const data = useData(ctx)
   const game = data.games.find((g) => g.id === gameId)
@@ -3054,7 +3071,7 @@ function GameDetail({
   return (
     <ZStack
       navigationTransition={
-        namespace
+        namespace && zoom
           ? {
               type: "zoom",
               namespace,
@@ -4609,7 +4626,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.16</Text>
+            <Text>0.12.17</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
