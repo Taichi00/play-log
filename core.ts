@@ -705,17 +705,28 @@ export function computeStats(
   now: number
 ): Stats {
   const { from, to } = periodRange(period, now)
-  // Adjustment sessions are excluded from ALL statistics (v0.11.1):
-  // they only move a game's cumulative total (gameTotalSec, clear
-  // progress, playtime sort). They are bookkeeping entered on one day
-  // for time played long before, so they must not appear in the period
-  // total, daily/monthly graph, ranking, platform share, play days,
-  // session count, average or longest.
+  // Adjustment sessions are bookkeeping entered on one day for time
+  // played long before. They count toward a game's cumulative total,
+  // so in the all-time ("all") period they are included in the total,
+  // ranking and platform share (v0.11.2). In week/month/year they are
+  // excluded entirely, and they never appear in the daily/monthly
+  // graph buckets, play days, session count, average or longest.
   const sessions = data.sessions.filter(
     (s) =>
       s.source !== "adjustment" && s.startedAt >= from && s.startedAt <= to
   )
-  const totalSec = sessions.reduce((a, s) => a + s.durationSec, 0)
+  const adjustments =
+    period === "all"
+      ? data.sessions.filter(
+          (s) =>
+            s.source === "adjustment" &&
+            s.startedAt >= from &&
+            s.startedAt <= to
+        )
+      : []
+  const playTotalSec = sessions.reduce((a, s) => a + s.durationSec, 0)
+  const totalSec =
+    playTotalSec + adjustments.reduce((a, s) => a + s.durationSec, 0)
   const days = new Set(
     sessions.map((s) => {
       const d = new Date(s.startedAt)
@@ -774,7 +785,7 @@ export function computeStats(
   const byGame = new Map<string, number>()
   const byPlatform = new Map<string, number>()
   const gameById = new Map(data.games.map((g) => [g.id, g]))
-  for (const s of sessions) {
+  for (const s of [...sessions, ...adjustments]) {
     byGame.set(s.gameId, (byGame.get(s.gameId) || 0) + s.durationSec)
     const g = gameById.get(s.gameId)
     if (g) {
@@ -799,7 +810,7 @@ export function computeStats(
     playDays: days.size,
     sessionCount: sessions.length,
     avgSessionSec: sessions.length
-      ? totalSec / sessions.length
+      ? playTotalSec / sessions.length
       : 0,
     longestSessionSec: sessions.length
       ? Math.max(...sessions.map((s) => s.durationSec))
