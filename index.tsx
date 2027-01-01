@@ -128,6 +128,63 @@ declare const Animation: any
 declare const Transition: any
 declare const withAnimation: any
 declare const Storage: any
+declare const HapticFeedback: any
+
+// ---------- haptics (v0.20.0) ----------
+// アプリ全体の操作に触覚フィードバックを入れる。強さの使い分け:
+// selection=選択の変化（タブ・メニュー・ピッカー・チェック）
+// light=通常のボタン・行タップ、soft=一時停止・シートを閉じる
+// rigid=再開、medium=開始・ルーレット・休眠切り替え
+// success=保存・投稿・終了などの完了、warning=削除・破棄・注意
+// error=失敗。重なった呼び出し（ボタン＋シート開閉など）で二重に
+// 鳴らないよう、90ms以内の連続呼び出しは間引く。シート開閉は
+// 直前の操作で既に鳴っている場合は鳴らさない（ドラッグで閉じた
+// ときだけ soft が鳴る）。
+type HapticKind =
+  | "selection"
+  | "light"
+  | "soft"
+  | "rigid"
+  | "medium"
+  | "success"
+  | "warning"
+  | "error"
+let lastHapticAt = 0
+function haptic(kind: HapticKind) {
+  const now = Date.now()
+  if (now - lastHapticAt < 90) return
+  lastHapticAt = now
+  try {
+    if (kind === "selection") HapticFeedback.selection()
+    else if (kind === "light") HapticFeedback.lightImpact()
+    else if (kind === "soft") HapticFeedback.softImpact()
+    else if (kind === "rigid") HapticFeedback.rigidImpact()
+    else if (kind === "medium") HapticFeedback.mediumImpact()
+    else if (kind === "success") HapticFeedback.notificationSuccess()
+    else if (kind === "warning") HapticFeedback.notificationWarning()
+    else HapticFeedback.notificationError()
+  } catch (e) {
+    // Haptics unavailable; the action itself is unaffected.
+  }
+}
+// シートの開閉。開く操作・保存・キャンセル等で直前に鳴っている
+// 場合は重ねない。
+function sheetHaptic(presented: boolean) {
+  if (Date.now() - lastHapticAt < 500) return
+  haptic(presented ? "light" : "soft")
+}
+// 既存ハンドラに触覚を足すラッパー。ハンドラ側で強いフィード
+// バックが鳴った場合は、後段の light が間引きで消える。
+function tapHaptic<T extends (...args: any[]) => any>(
+  fn: T,
+  kind: HapticKind = "light"
+): T {
+  return ((...args: any[]) => {
+    const result = fn(...args)
+    haptic(kind)
+    return result
+  }) as T
+}
 
 const ACCENT = "#6C5CE7"
 
@@ -301,7 +358,14 @@ function PillButton({
   disabled?: boolean
 }) {
   return (
-    <Button buttonStyle="plain" disabled={disabled} action={action}>
+    <Button
+      buttonStyle="plain"
+      disabled={disabled}
+      action={() => {
+        action()
+        haptic("light")
+      }}
+    >
       <HStack
         spacing={6}
         frame={minWidth ? { minWidth } : undefined}
@@ -347,7 +411,14 @@ function CircleIconButton({
   size?: number
 }) {
   return (
-    <Button buttonStyle="plain" disabled={disabled} action={action}>
+    <Button
+      buttonStyle="plain"
+      disabled={disabled}
+      action={() => {
+        action()
+        haptic("light")
+      }}
+    >
       <ZStack
         frame={{ width: size, height: size }}
         background={disabled ? "rgba(120,120,128,0.25)" : ACCENT}
@@ -439,6 +510,15 @@ function App() {
   const lastTimerChangedRef = useRef(0)
   const lastToggleRequestRef = useRef(0)
   const lastMirrorUpdatedRef = useRef(0)
+
+  // タブ切り替えの触覚（選択の変化なので selection）
+  useEffect(() => {
+    const cb = (value: string, oldValue: string) => {
+      if (value !== oldValue) haptic("selection")
+    }
+    selection.subscribe(cb)
+    return () => selection.unsubscribe(cb)
+  }, [])
 
   useEffect(() => {
     void (async () => {
@@ -566,6 +646,7 @@ function App() {
   }
 
   function updateSettings(patch: Partial<PlayLogSettings>) {
+    haptic("selection")
     const current = dataRef.current
     update({
       ...current,
@@ -764,6 +845,7 @@ function App() {
       },
     }
     update(next)
+    haptic("medium")
     void syncLiveActivity(next, true)
     // 開始時はシートを開かず、統合バー表示だけにする
   }
@@ -780,6 +862,7 @@ function App() {
       },
     }
     update(next)
+    haptic("soft")
     void syncLiveActivity(next)
   }
 
@@ -791,6 +874,7 @@ function App() {
       active: { ...current.active, runningSince: Date.now() },
     }
     update(next)
+    haptic("rigid")
     void syncLiveActivity(next, true)
   }
 
@@ -814,6 +898,7 @@ function App() {
       active: null,
     }
     update(next)
+    haptic("success")
     void syncLiveActivity(next)
     setShowPlaying(false)
     setPostDraft("")
@@ -829,6 +914,7 @@ function App() {
       active: null,
     }
     update(next)
+    haptic("warning")
     void syncLiveActivity(next)
     setShowPlaying(false)
     setPostDraft("")
@@ -846,6 +932,7 @@ function App() {
       elapsedSec: Math.round(activeElapsedSec(current.active, Date.now())),
     }
     update({ ...current, posts: [post, ...current.posts] })
+    haptic("success")
     return true
   }
 
@@ -860,9 +947,11 @@ function App() {
       }).catch(() => {})
     }
     if (dataRef.current.active?.gameId === game.id) {
+      haptic("warning")
       await showActiveAlert()
       return
     }
+    haptic("light")
     if (
       !(await confirmDelete(
         `「${game.title}」と、そのセッション・投稿をすべて削除します。`
@@ -874,6 +963,7 @@ function App() {
     // 削除対象も最新のデータから引く。
     const current = dataRef.current
     if (current.active?.gameId === game.id) {
+      haptic("warning")
       await showActiveAlert()
       return
     }
@@ -886,6 +976,7 @@ function App() {
       ),
       posts: current.posts.filter((p) => p.gameId !== game.id),
     })
+    haptic("warning")
   }
 
   const appearance = data.settings?.appearance ?? "system"
@@ -912,6 +1003,7 @@ function App() {
     discardTimer,
     addPost,
     openPlaying: () => {
+      haptic("light")
       setPlayingOpenCount((count) => count + 1)
       setShowPlaying(true)
     },
@@ -950,6 +1042,7 @@ function App() {
       )
     }
     if (pool.length < 2) {
+      haptic("warning")
       void Dialog.alert({
         title: "ルーレットできません",
         message:
@@ -957,6 +1050,7 @@ function App() {
       }).catch(() => {})
       return
     }
+    haptic("medium")
     setRoulettePool(pool)
     setRouletteOpenCount((count) => count + 1)
     setShowRoulette(true)
@@ -989,6 +1083,7 @@ function App() {
             sheet={{
               isPresented: showRoulette,
               onChanged: (presented: boolean) => {
+                sheetHaptic(presented)
                 if (!presented) setShowRoulette(false)
               },
               content: (
@@ -1013,6 +1108,7 @@ function App() {
             sheet={{
               isPresented: showPlaying && !!data.active,
               onChanged: (presented: boolean) => {
+                sheetHaptic(presented)
                 if (!presented) setShowPlaying(false)
               },
               content: data.active ? (
@@ -1127,7 +1223,10 @@ function App() {
                   shape: { type: "rect", cornerRadius: 22 },
                 }}
                 contentShape={{ type: "rect", cornerRadius: 22 }}
-                onTapGesture={() => setShowAddGame(true)}
+                onTapGesture={() => {
+                    haptic("light")
+                    setShowAddGame(true)
+                  }}
               >
                 <Image
                   systemName="plus"
@@ -1647,7 +1746,7 @@ function PostRow({
             title="編集"
             systemImage="pencil"
             tint={editTint ?? "rgba(120,120,128,0.35)"}
-            action={onEdit}
+            action={tapHaptic(onEdit)}
           />,
         ],
       }}
@@ -1659,19 +1758,19 @@ function PostRow({
             systemImage="trash"
             role="destructive"
             tint="#FF3B30"
-            action={onSwipeDelete}
+            action={tapHaptic(onSwipeDelete, "warning")}
           />,
         ],
       }}
       contextMenu={{
         menuItems: (
           <Group>
-            <Button title="編集" systemImage="pencil" action={onEdit} />
+            <Button title="編集" systemImage="pencil" action={tapHaptic(onEdit)} />
             <Button
               title="削除"
               systemImage="trash"
               role="destructive"
-              action={onDelete}
+              action={tapHaptic(onDelete)}
             />
           </Group>
         ),
@@ -1841,6 +1940,7 @@ function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
             systemImage="trash"
             role="destructive"
             action={() => {
+              haptic("light")
               void (async () => {
                 const postCount = ctx.data.posts.filter(
                   (p) => p.sessionId === sessionId
@@ -1861,6 +1961,7 @@ function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
                       (p) => p.sessionId !== sessionId
                     ),
                   })
+                  haptic("warning")
                 }
               })()
             }}
@@ -2117,12 +2218,12 @@ function TimelinePostRow({
       contextMenu={{
         menuItems: (
           <Group>
-            <Button title="編集" systemImage="pencil" action={onEdit} />
+            <Button title="編集" systemImage="pencil" action={tapHaptic(onEdit)} />
             <Button
               title="削除"
               systemImage="trash"
               role="destructive"
-              action={onDelete}
+              action={tapHaptic(onDelete)}
             />
           </Group>
         ),
@@ -2171,11 +2272,13 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   // entryKeyを遷移元idに含めることで、同じゲームのセッションが複数
   // あっても遷移元が一意になり、タップした見出しからズームする。
   const path = useObservable<string[]>([])
-  const openDetail = (entry: TimelineEntry) =>
+  const openDetail = (entry: TimelineEntry) => {
+    haptic("light")
     path.setValue([
       ...path.value,
       `game:${encodeURIComponent(entry.key)}:${encodeURIComponent(entry.game.id)}`,
     ])
+  }
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
@@ -2202,6 +2305,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
           ...ctx.data,
           posts: ctx.data.posts.filter((p) => p.id !== post.id),
         })
+        haptic("warning")
       }
     })()
   }
@@ -2236,6 +2340,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         sheet={{
           isPresented: editingPost !== null,
           onChanged: (presented: boolean) => {
+            sheetHaptic(presented)
             if (!presented) setEditingPost(null)
           },
           content: editingPost ? (
@@ -2249,6 +2354,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                     p.id === editingPost.id ? { ...p, text } : p
                   ),
                 })
+                haptic("success")
                 setEditingPost(null)
               }}
               onClose={() => setEditingPost(null)}
@@ -2347,7 +2453,9 @@ function EditPostSheet({
         presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title="保存"
@@ -2451,7 +2559,10 @@ function PlayingSheet({
             <Button
               title=""
               systemImage="xmark"
-              action={() => setConfirmingDiscard(true)}
+              action={() => {
+                haptic("light")
+                setConfirmingDiscard(true)
+              }}
             />
           ),
           confirmationAction: (
@@ -2473,7 +2584,11 @@ function PlayingSheet({
                 role="destructive"
                 action={ctx.discardTimer}
               />
-              <Button title="キャンセル" role="cancel" action={() => {}} />
+              <Button
+                title="キャンセル"
+                role="cancel"
+                action={() => haptic("light")}
+              />
             </Group>
           ),
         }}
@@ -2603,7 +2718,10 @@ function PlayingSheet({
                     // 投稿できたら下書きを消してシートを自動で閉じる
                     // （キーボードも一緒に閉じる）。空文字等の失敗時は
                     // そのまま開いたままにする。
-                    if (!ctx.addPost(draft)) return
+                    if (!ctx.addPost(draft)) {
+                      haptic("warning")
+                      return
+                    }
                     setDraft("")
                     onClose()
                   }}
@@ -2780,16 +2898,19 @@ function useGameSelection(ctx: Ctx) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const start = () => {
+    haptic("light")
     setSelected([])
     setSelectingState(true)
     ctx.setSelecting(true)
   }
   const exit = () => {
+    haptic("light")
     setSelectingState(false)
     setSelected([])
     ctx.setSelecting(false)
   }
   const toggle = (gameId: string) => {
+    haptic("selection")
     setSelected((prev) =>
       prev.includes(gameId)
         ? prev.filter((id) => id !== gameId)
@@ -2797,9 +2918,11 @@ function useGameSelection(ctx: Ctx) {
     )
   }
   const selectAll = (gameIds: string[]) => {
+    haptic("selection")
     setSelected((prev) => Array.from(new Set([...prev, ...gameIds])))
   }
   const deselectAll = (gameIds: string[]) => {
+    haptic("selection")
     const drop = new Set(gameIds)
     setSelected((prev) => prev.filter((id) => !drop.has(id)))
   }
@@ -2826,6 +2949,7 @@ function bulkSetDormant(ctx: Ctx, gameIds: string[], dormant: boolean) {
     ...data,
     dormantEvents: [...events, ...(data.dormantEvents ?? [])],
   })
+  haptic("medium")
 }
 
 // 選択したゲームをまとめて削除する（確認あり）。計測中のゲームは
@@ -2840,6 +2964,7 @@ async function bulkDeleteGames(
   const activeId = data.active?.gameId
   const deletable = targets.filter((g) => g.id !== activeId)
   if (!deletable.length) {
+    haptic("warning")
     await Dialog.alert({
       title: "削除できません",
       message:
@@ -2874,6 +2999,7 @@ async function bulkDeleteGames(
     ),
     posts: current.posts.filter((p) => !deleteIds.has(p.gameId)),
   })
+  haptic("warning")
   return true
 }
 
@@ -2886,7 +3012,10 @@ function addGameSheet(
 ) {
   return {
     isPresented: showAdd,
-    onChanged: setShowAdd,
+    onChanged: (presented: boolean) => {
+      sheetHaptic(presented)
+      setShowAdd(presented)
+    },
     content: <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />,
   }
 }
@@ -2939,13 +3068,16 @@ function RouletteSheet({
         presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: (
-            <Button title="" systemImage="xmark" action={onClose} />
+            <Button title="" systemImage="xmark" action={tapHaptic(onClose)} />
           ),
           topBarTrailing: (
             <Button
               title=""
               systemImage="info.circle"
-              action={() => onOpenDetail(winner.id)}
+              action={() => {
+                haptic("light")
+                onOpenDetail(winner.id)
+              }}
             />
           ),
         }}
@@ -2989,9 +3121,10 @@ function RouletteSheet({
               systemImage="arrow.clockwise"
               bg={secondaryBg}
               fg="label"
-              action={() =>
+              action={() => {
+                haptic("medium")
                 setWinner(pickRouletteWinner(pool, winner.id))
-              }
+              }}
             />
           </HStack>
           <Text
@@ -3060,6 +3193,7 @@ function gamesToolbar(
             role="destructive"
             disabled={!validSelected.length}
             action={() => {
+              haptic("light")
               void (async () => {
                 if (await bulkDeleteGames(ctx, validSelected)) {
                   selection.exit()
@@ -3218,9 +3352,13 @@ function GameRow({
         />
       }
       contextMenu={selection ? undefined : gameContextMenu(ctx, game)}
-      onTapGesture={() =>
-        selection ? selection.onToggle() : push(`game:${game.id}`)
-      }
+      onTapGesture={() => {
+        if (selection) selection.onToggle()
+        else {
+          haptic("light")
+          push(`game:${game.id}`)
+        }
+      }}
     >
         {selection ? (
           <Image
@@ -3337,11 +3475,13 @@ function GameGrid({
             contextMenu={
               selection?.selecting ? undefined : gameContextMenu(ctx, game)
             }
-            onTapGesture={() =>
-              selection?.selecting
-                ? selection.toggle(game.id)
-                : push(`game:${game.id}`)
-            }
+            onTapGesture={() => {
+              if (selection?.selecting) selection.toggle(game.id)
+              else {
+                haptic("light")
+                push(`game:${game.id}`)
+              }
+            }}
           >
             <ZStack
               alignment="topTrailing"
@@ -3545,7 +3685,7 @@ function GamesEntryRow({
       spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       contentShape={{ type: "rect", cornerRadius: 0 }}
-      onTapGesture={onTap}
+      onTapGesture={tapHaptic(onTap)}
     >
       <Image
         systemName={icon}
@@ -3613,11 +3753,12 @@ function FilterValuesPage({
             spacing={12}
             frame={{ maxWidth: "infinity", alignment: "leading" }}
             contentShape={{ type: "rect", cornerRadius: 0 }}
-            onTapGesture={() =>
+            onTapGesture={() => {
+              haptic("light")
               push(
                 `filtered:${kind}:${encodeURIComponent(entry.value ?? "__none__")}`
               )
-            }
+            }}
           >
             <Text>{entry.label}</Text>
             <Spacer />
@@ -4212,7 +4353,10 @@ function GameDetail({
             <Button
               title=""
               systemImage="pencil"
-              action={() => setShowEdit(true)}
+              action={() => {
+                haptic("light")
+                setShowEdit(true)
+              }}
             />
           </ToolbarItem>
           <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
@@ -4221,7 +4365,10 @@ function GameDetail({
               <Button
                 title={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
                 systemImage="trophy"
-                action={() => setShowClear(true)}
+                action={() => {
+                  haptic("light")
+                  setShowClear(true)
+                }}
               />
               {isCleared(game) ? (
                 <Button
@@ -4229,6 +4376,7 @@ function GameDetail({
                   systemImage="trophy.fill"
                   role="destructive"
                   action={() => {
+                    haptic("light")
                     void (async () => {
                       const ok = await Dialog.confirm({
                         title: "クリア記録を取り消しますか？",
@@ -4245,6 +4393,7 @@ function GameDetail({
                           return rest
                         }),
                       })
+                      haptic("warning")
                     })()
                   }}
                 />
@@ -4252,7 +4401,10 @@ function GameDetail({
               <Button
                 title="プレイ時間を上書き"
                 systemImage="slider.horizontal.3"
-                action={() => setShowAdjust(true)}
+                action={() => {
+                  haptic("light")
+                  setShowAdjust(true)
+                }}
               />
               <Button
                 title={dormantNow ? "休眠を解除" : "休眠する"}
@@ -4273,6 +4425,7 @@ function GameDetail({
                       ...(ctx.data.dormantEvents ?? []),
                     ],
                   })
+                  haptic("medium")
                 }}
               />
             </Menu>
@@ -4289,6 +4442,7 @@ function GameDetail({
           showClear ||
           showAdjust,
         onChanged: (presented: boolean) => {
+          sheetHaptic(presented)
           if (!presented) {
             setShowManual(false)
             setEditingSession(null)
@@ -4318,6 +4472,7 @@ function GameDetail({
                   return { ...rest, cleared: true }
                 }),
               })
+              haptic("success")
               setShowClear(false)
             }}
             onClose={() => setShowClear(false)}
@@ -4340,6 +4495,7 @@ function GameDetail({
                 ...ctx.data,
                 sessions: [session, ...ctx.data.sessions],
               })
+              haptic("success")
               setShowAdjust(false)
             }}
             onClose={() => setShowAdjust(false)}
@@ -4362,6 +4518,7 @@ function GameDetail({
                   e.id === editingDormant.id ? { ...e, at } : e
                 ),
               })
+              haptic("success")
               setEditingDormant(null)
             }}
             onClose={() => setEditingDormant(null)}
@@ -4377,6 +4534,7 @@ function GameDetail({
                   p.id === editingPost.id ? { ...p, text } : p
                 ),
               })
+              haptic("success")
               setEditingPost(null)
             }}
             onClose={() => setEditingPost(null)}
@@ -4408,6 +4566,7 @@ function GameDetail({
                   sessions: [session, ...ctx.data.sessions],
                 })
               }
+              haptic("success")
               setShowManual(false)
               setEditingSession(null)
             }}
@@ -4616,7 +4775,10 @@ function GameDetail({
               }
               clipShape={{ type: "rect", cornerRadius: 999 }}
               contentShape={{ type: "rect", cornerRadius: 999 }}
-              onTapGesture={() => setShowManual(true)}
+              onTapGesture={() => {
+                haptic("light")
+                setShowManual(true)
+              }}
             >
               <Image systemName="square.and.pencil" foregroundStyle={fg ?? fg2} />
             </ZStack>
@@ -4640,7 +4802,10 @@ function GameDetail({
                       title="編集"
                       systemImage="pencil"
                       tint={editTint}
-                      action={() => setEditingDormant(entry.event)}
+                      action={() => {
+                        haptic("light")
+                        setEditingDormant(entry.event)
+                      }}
                     />,
                   ],
                 }}
@@ -4652,14 +4817,15 @@ function GameDetail({
                       systemImage="trash"
                       role="destructive"
                       tint="#FF3B30"
-                      action={() =>
+                      action={() => {
                         ctx.update({
                           ...ctx.data,
                           dormantEvents: (
                             ctx.data.dormantEvents ?? []
                           ).filter((e) => e.id !== entry.event.id),
                         })
-                      }
+                        haptic("warning")
+                      }}
                     />,
                   ],
                 }}
@@ -4669,13 +4835,17 @@ function GameDetail({
                       <Button
                         title="編集"
                         systemImage="pencil"
-                        action={() => setEditingDormant(entry.event)}
+                        action={() => {
+                        haptic("light")
+                        setEditingDormant(entry.event)
+                      }}
                       />
                       <Button
                         title="取り消す"
                         systemImage="trash"
                         role="destructive"
                         action={() => {
+                          haptic("light")
                           void (async () => {
                             if (
                               await confirmDelete(
@@ -4690,6 +4860,7 @@ function GameDetail({
                                   ctx.data.dormantEvents ?? []
                                 ).filter((e) => e.id !== entry.event.id),
                               })
+                              haptic("warning")
                             }
                           })()
                         }}
@@ -4733,7 +4904,10 @@ function GameDetail({
                           title="編集"
                           systemImage="pencil"
                           tint={editTint}
-                          action={() => setEditingSession(entry.session)}
+                          action={() => {
+                          haptic("light")
+                          setEditingSession(entry.session)
+                        }}
                         />,
                       ],
                     }
@@ -4749,14 +4923,15 @@ function GameDetail({
                     systemImage="trash"
                     role="destructive"
                     tint="#FF3B30"
-                    action={() =>
+                    action={() => {
                       ctx.update({
                         ...ctx.data,
                         sessions: ctx.data.sessions.filter(
                           (s) => s.id !== entry.session.id
                         ),
                       })
-                    }
+                      haptic("warning")
+                    }}
                   />,
                 ],
               }}
@@ -4767,7 +4942,10 @@ function GameDetail({
                       <Button
                         title="編集"
                         systemImage="pencil"
-                        action={() => setEditingSession(entry.session)}
+                        action={() => {
+                          haptic("light")
+                          setEditingSession(entry.session)
+                        }}
                       />
                     ) : null}
                     <Button
@@ -4779,6 +4957,7 @@ function GameDetail({
                       systemImage="trash"
                       role="destructive"
                       action={() => {
+                        haptic("light")
                         void (async () => {
                           if (
                             await confirmDelete(
@@ -4793,6 +4972,7 @@ function GameDetail({
                                 (s) => s.id !== entry.session.id
                               ),
                             })
+                            haptic("warning")
                           }
                         })()
                       }}
@@ -4868,6 +5048,7 @@ function GameDetail({
                       ...ctx.data,
                       posts: ctx.data.posts.filter((p) => p.id !== post.id),
                     })
+                    haptic("warning")
                   }
                 })()
               }}
@@ -4960,15 +5141,18 @@ function EditGameSheet({
 
   async function runSearch() {
     if (!term.trim() || searching) return
+    haptic("light")
     setSearching(true)
     setMessage("")
     try {
       const found = await searchGames(term)
       setResults(found)
       if (!found.length) {
+        haptic("warning")
         setMessage("見つかりませんでした。")
       }
     } catch (e) {
+      haptic("error")
       setMessage(String(e instanceof Error ? e.message : e))
     } finally {
       setSearching(false)
@@ -4986,6 +5170,7 @@ function EditGameSheet({
           g.title.toLowerCase() === nextTitle.toLowerCase())
     )
     if (duplicate) {
+      haptic("warning")
       const ok = await Dialog.confirm({
         title: "すでに登録されています",
         message: `「${nextTitle}」(${chosenPlatform}) は登録済みです。それでも変更しますか？`,
@@ -5030,6 +5215,7 @@ function EditGameSheet({
         ...ctx.data,
         games: ctx.data.games.map((g) => (g.id === game.id ? next : g)),
       })
+      haptic("success")
       onClose()
     } finally {
       setSaving(false)
@@ -5044,7 +5230,9 @@ function EditGameSheet({
         presentationDetents={[0.5, 1.0]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title={saving ? "保存中…" : "保存"}
@@ -5056,6 +5244,7 @@ function EditGameSheet({
         sheet={{
           isPresented: showCoverPicker,
           onChanged: (presented: boolean) => {
+            sheetHaptic(presented)
             if (!presented) setShowCoverPicker(false)
           },
           content: (
@@ -5079,7 +5268,10 @@ function EditGameSheet({
           />
           <Picker
             value={platform}
-            onChanged={(v: any) => setPlatform(String(v))}
+            onChanged={(v: any) => {
+              haptic("selection")
+              setPlatform(String(v))
+            }}
             label={<Text>機種</Text>}
           >
             {platformOptions.map((p) => (
@@ -5118,7 +5310,10 @@ function EditGameSheet({
             <Button
               title={searching ? "検索中…" : "検索"}
               disabled={searching || !term.trim()}
-              action={() => void runSearch()}
+              action={() => {
+                haptic("light")
+                void runSearch()
+              }}
             />
           </HStack>
           {message ? (
@@ -5130,6 +5325,7 @@ function EditGameSheet({
             <Button
               key={c.igdbId}
               action={() => {
+                haptic("selection")
                 setSelected(c)
                 setTitle(c.title)
                 if (c.platforms.length && !c.platforms.includes(platform)) {
@@ -5199,7 +5395,10 @@ function EditGameSheet({
             <Button
               title="カバー画像を変更"
               systemImage="photo"
-              action={() => setShowCoverPicker(true)}
+              action={() => {
+                haptic("light")
+                setShowCoverPicker(true)
+              }}
             />
           </HStack>
         </Section>
@@ -5215,7 +5414,10 @@ function EditGameSheet({
           <Toggle
             title="クリアの概念がない"
             value={excludeFromClearRate}
-            onChanged={setExcludeFromClearRate}
+            onChanged={(v: boolean) => {
+              haptic("selection")
+              setExcludeFromClearRate(v)
+            }}
           />
         </Section>
       </Form>
@@ -5265,10 +5467,12 @@ function CoverPickerSheet({
         if (!alive) return
         setCandidates(found)
         if (!found.length) {
+          haptic("warning")
           setMessage("このゲームのカバー候補が見つかりませんでした。")
         }
       } catch (e) {
         if (!alive) return
+        haptic("error")
         setCandidates([])
         setCanRetry(true)
         setMessage(String(e instanceof Error ? e.message : e))
@@ -5284,6 +5488,7 @@ function CoverPickerSheet({
   async function apply(candidate: CoverCandidate) {
     if (applying) return
     if (candidate.url === currentUrl) {
+      haptic("light")
       onClose()
       return
     }
@@ -5292,6 +5497,7 @@ function CoverPickerSheet({
     try {
       const file = await downloadCover(candidate.url, game.id)
       if (!file) {
+        haptic("error")
         setMessage("画像のダウンロードに失敗しました。もう一度試してください。")
         return
       }
@@ -5313,8 +5519,10 @@ function CoverPickerSheet({
             : g
         ),
       })
+      haptic("success")
       onClose()
     } catch (e) {
+      haptic("error")
       setMessage("画像のダウンロードに失敗しました。もう一度試してください。")
     } finally {
       // Always release the applying lock, even on timeout/failure, so
@@ -5331,7 +5539,9 @@ function CoverPickerSheet({
         presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="閉じる" action={onClose} />,
+          cancellationAction: (
+            <Button title="閉じる" action={tapHaptic(onClose)} />
+          ),
         }}
       >
         <VStack spacing={12} padding={16} frame={{ maxWidth: "infinity" }}>
@@ -5363,7 +5573,10 @@ function CoverPickerSheet({
                     spacing={6}
                     contentShape={{ type: "rect", cornerRadius: 8 }}
                     onTapGesture={() => {
-                      if (!applying) void apply(candidate)
+                      if (!applying) {
+                        haptic("light")
+                        void apply(candidate)
+                      }
                     }}
                   >
                       <ZStack>
@@ -5442,7 +5655,7 @@ function CoverPickerSheet({
             <Button
               title="再試行"
               systemImage="arrow.clockwise"
-              action={load}
+              action={tapHaptic(load)}
             />
           ) : null}
         </VStack>
@@ -5480,7 +5693,9 @@ function ClearRecordSheet({
         presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title="保存"
@@ -5504,7 +5719,10 @@ function ClearRecordSheet({
           <Toggle
             title="日時を指定する"
             value={specifyDate}
-            onChanged={setSpecifyDate}
+            onChanged={(v: boolean) => {
+              haptic("selection")
+              setSpecifyDate(v)
+            }}
           />
           {!specifyDate ? null : (
             <DatePicker
@@ -5558,7 +5776,9 @@ function AdjustPlayTimeSheet({
         presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title="保存"
@@ -5629,7 +5849,9 @@ function DormantEditSheet({
         presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title="保存"
@@ -5685,7 +5907,9 @@ function SessionEditSheet({
         presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title="保存"
@@ -5714,7 +5938,10 @@ function SessionEditSheet({
               <Button
                 key={m}
                 title={`${m}分`}
-                action={() => setMinutes(String(m))}
+                action={() => {
+                  haptic("selection")
+                  setMinutes(String(m))
+                }}
               />
             ))}
           </HStack>
@@ -5751,15 +5978,18 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 
   async function runSearch() {
     if (!term.trim() || searching) return
+    haptic("light")
     setSearching(true)
     setMessage("")
     try {
       const found = await searchGames(term)
       setResults(found)
       if (!found.length) {
+        haptic("warning")
         setMessage("見つかりませんでした。手入力で登録できます。")
       }
     } catch (e) {
+      haptic("error")
       setMessage(String(e instanceof Error ? e.message : e))
     } finally {
       setSearching(false)
@@ -5777,6 +6007,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
           g.title.toLowerCase() === title.toLowerCase())
     )
     if (duplicate) {
+      haptic("warning")
       const ok = await Dialog.confirm({
         title: "すでに登録されています",
         message: `「${title}」(${chosenPlatform}) は登録済みです。それでも追加しますか？`,
@@ -5801,6 +6032,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       }
       game.coverFile = await downloadCover(game.coverUrl, game.id)
       ctx.update({ ...ctx.data, games: [game, ...ctx.data.games] })
+      haptic("success")
       onClose()
     } finally {
       setSaving(false)
@@ -5813,7 +6045,9 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         navigationTitle="ゲームを追加"
         navigationBarTitleDisplayMode="inline"
         toolbar={{
-          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          cancellationAction: (
+            <Button title="キャンセル" action={tapHaptic(onClose)} />
+          ),
           confirmationAction: (
             <Button
               title={saving ? "保存中…" : "登録"}
@@ -5836,7 +6070,10 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
             <Button
               title={searching ? "検索中…" : "検索"}
               disabled={searching || !term.trim()}
-              action={() => void runSearch()}
+              action={() => {
+                haptic("light")
+                void runSearch()
+              }}
             />
           </HStack>
           {message ? (
@@ -5848,6 +6085,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
             <Button
               key={c.igdbId}
               action={() => {
+                haptic("selection")
                 setSelected(c)
                 if (c.platforms.length) setPlatform(c.platforms[0])
               }}
@@ -5921,7 +6159,10 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         <Section header={<Text>プラットフォーム</Text>}>
           <Picker
             value={platform}
-            onChanged={(v: any) => setPlatform(String(v))}
+            onChanged={(v: any) => {
+              haptic("selection")
+              setPlatform(String(v))
+            }}
             label={<Text>機種</Text>}
           >
             {platformOptions.map((p) => (
@@ -6232,6 +6473,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
       <Picker
         value={period}
         onChanged={(v: any) => {
+          haptic("selection")
           setPeriod(v as Period)
           setSelectedGameId(null)
         }}
@@ -6403,9 +6645,10 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                     />
                   }
                   contentShape={{ type: "rect", cornerRadius: 0 }}
-                  onTapGesture={() =>
+                  onTapGesture={() => {
+                    haptic("selection")
                     setSelectedGameId(selected ? null : r.game.id)
-                  }
+                  }}
                 >
                   <Text
                     fontWeight="bold"
@@ -6599,7 +6842,7 @@ function SettingsNavRow({
       spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       contentShape={{ type: "rect", cornerRadius: 0 }}
-      onTapGesture={onTap}
+      onTapGesture={tapHaptic(onTap)}
     >
       <SettingsIconTile icon={icon} color={color} />
       <Text foregroundStyle="label">{title}</Text>
@@ -6694,7 +6937,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.19.1"
+            value="0.20.0"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -6711,6 +6954,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             systemImage="power"
             role="destructive"
             action={() => {
+              haptic("light")
               void (async () => {
                 try {
                   const ok = await Dialog.confirm({
@@ -6773,6 +7017,7 @@ function SettingsIgdbPage({ ctx }: { ctx: Ctx }) {
           disabled={!clientId.trim() || !clientSecret.trim()}
           action={() => {
             saveCredentials(clientId, clientSecret)
+            haptic("success")
             setStatus("認証情報を保存しました。ゲーム追加から検索できます。")
           }}
         />
@@ -6781,6 +7026,7 @@ function SettingsIgdbPage({ ctx }: { ctx: Ctx }) {
           role="destructive"
           action={() => {
             clearCredentials()
+            haptic("warning")
             setClientId("")
             setClientSecret("")
             setStatus("認証情報を削除しました。")
@@ -6812,12 +7058,14 @@ function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
       const result: string[] = await DocumentPicker.exportFiles({
         files: [{ data: Data.fromString(text), name }],
       })
+      if (result && result.length) haptic("success")
       setStatus(
         result && result.length
           ? "バックアップを書き出しました。"
           : "書き出しをキャンセルしました。"
       )
     } catch (e) {
+      haptic("error")
       setStatus(`書き出しに失敗しました: ${String(e)}`)
     } finally {
       setBusy(false)
@@ -6830,7 +7078,9 @@ function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
     try {
       const text = JSON.stringify(makeBackup(ctx.data), null, 2)
       await ShareSheet.present([text])
+      haptic("success")
     } catch (e) {
+      haptic("error")
       setStatus(`共有に失敗しました: ${String(e)}`)
     } finally {
       setBusy(false)
@@ -6842,8 +7092,10 @@ function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
       await Pasteboard.setString(
         JSON.stringify(makeBackup(ctx.data), null, 2)
       )
+      haptic("success")
       setStatus("バックアップJSONをコピーしました。")
     } catch (e) {
+      haptic("error")
       setStatus(`コピーに失敗しました: ${String(e)}`)
     }
   }
@@ -6891,8 +7143,10 @@ function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
         }
       }
       ctx.update(restored)
+      haptic("success")
       setStatus("バックアップを復元しました。")
     } catch (e) {
+      haptic("error")
       setStatus(
         `復元に失敗しました: ${e instanceof Error ? e.message : String(e)}`
       )
@@ -6921,18 +7175,27 @@ function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
           title="ファイルに書き出す"
           systemImage="square.and.arrow.up"
           disabled={busy}
-          action={() => void exportBackup()}
+          action={() => {
+            haptic("light")
+            void exportBackup()
+          }}
         />
         <Button
           title="共有シートで送る"
           systemImage="square.and.arrow.up.on.square"
           disabled={busy}
-          action={() => void shareBackup()}
+          action={() => {
+            haptic("light")
+            void shareBackup()
+          }}
         />
         <Button
           title="JSONをコピー"
           systemImage="doc.on.doc"
-          action={() => void copyBackup()}
+          action={() => {
+            haptic("light")
+            void copyBackup()
+          }}
         />
       </Section>
 
@@ -6941,7 +7204,10 @@ function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
           title="バックアップから復元"
           systemImage="square.and.arrow.down"
           disabled={busy}
-          action={() => void importBackup()}
+          action={() => {
+            haptic("light")
+            void importBackup()
+          }}
         />
         {status ? (
           <Text font={13} foregroundStyle="secondaryLabel">
@@ -6963,7 +7229,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.19.1</Text>
+          <Text>0.20.0</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
@@ -6997,10 +7263,12 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
       ctx.data.games.find((g) => g.id === ctx.data.active?.gameId) ??
       ctx.data.games.find((g) => g.coverFile)
     if (!game) {
+      haptic("warning")
       setCoverDiag("テスト対象なし（カバー付きゲームが未登録）")
       return
     }
     await prepareLiveActivityCover(game)
+    haptic("success")
     setCoverDiag(getLiveActivityCoverDiag())
     try {
       setIntentDiag(
@@ -7032,7 +7300,10 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
         <Button
           title="カバー準備をテスト"
           systemImage="photo"
-          action={() => void testLiveActivityCover()}
+          action={() => {
+            haptic("light")
+            void testLiveActivityCover()
+          }}
         />
       </Section>
     </List>
