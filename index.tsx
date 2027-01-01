@@ -168,15 +168,15 @@ function miniPlayerInset(active: boolean) {
     : undefined
 }
 
-// ゲームタブは下ToolBar（追加ボタン／選択モードのアクション）が
-// ある分、ミニプレイヤーが上に浮くので末尾スペーサーも高くする。
+// ゲームタブは追加ボタン（浮遊FAB）がある分、ミニプレイヤーが
+// 上に浮くので末尾スペーサーも高くする（詳細画面用）。
 // 選択モード中はミニプレイヤー自体を隠すためスペーサー不要。
 function gamesBottomInset(active: boolean, selecting = false) {
   return active && !selecting
     ? {
         bottom: {
           spacing: 0,
-          content: <Spacer frame={{ height: 136 }} />,
+          content: <Spacer frame={{ height: 150 }} />,
         },
       }
     : undefined
@@ -957,11 +957,11 @@ function App() {
             </TabView>
           </Group>
           <VStack
-            // ゲームタブは下ToolBar（追加ボタン）がある分だけ
-            // ミニプレイヤーを上げて重ならないようにする（v0.15.0）。
+            // ゲームタブは追加ボタン（浮遊FAB）がある分だけ
+            // ミニプレイヤーを上げて重ならないようにする（v0.15.1）。
             // selection.valueはJSX内で読むことでタブ切替に追従する。
             padding={{
-              bottom: selection.value === "games" ? 112 : 60,
+              bottom: selection.value === "games" ? 140 : 60,
               horizontal: 12,
             }}
             animation={{
@@ -2712,30 +2712,136 @@ function addGameSheet(
   }
 }
 
-// 下ToolBarの追加ボタン（右寄せ）。入口リスト・値一覧など
-// ゲーム一覧でないページでも同じ位置に置く。
-function bottomAddItems(onAdd: () => void) {
-  return (
-    <Group>
-      <ToolbarSpacer sizing="flexible" placement="bottomBar" />
-      <ToolbarItem placement="bottomBar">
-        <Button title="" systemImage="plus" action={onAdd} />
-      </ToolbarItem>
-    </Group>
+// ゲーム追加ボタンと選択モードのアクションは、bottomBar配置だと
+// タブバーと競合して実機で表示されなかったり、大きなガラス円に
+// なってラベルが消えたりしたため（v0.15.0）、safeAreaInsetの
+// 浮遊バーとして自前で描く（v0.15.1）。safeAreaInsetなので
+// スクロール内容の末尾もバーの分だけ自動で空く。
+function bottomAddInset(onAdd: () => void, active: boolean) {
+  return {
+    bottom: {
+      spacing: 0,
+      content: (
+        <VStack spacing={0} padding={{ horizontal: 16, top: 4, bottom: 8 }}>
+          {/* 計測中はミニプレイヤーがこの上に浮くので、その分空ける */}
+          {active ? <Spacer frame={{ height: 76 }} /> : null}
+          <HStack>
+            <Spacer />
+            <ZStack
+              frame={{ width: 56, height: 56 }}
+              glassEffect={{
+                glass: UIGlass.regular().interactive().tint(ACCENT),
+                shape: { type: "rect", cornerRadius: 28 },
+              }}
+              contentShape={{ type: "rect", cornerRadius: 28 }}
+              onTapGesture={onAdd}
+            >
+              <Image
+                systemName="plus"
+                font={22}
+                fontWeight="semibold"
+                foregroundStyle="white"
+              />
+            </ZStack>
+          </HStack>
+        </VStack>
+      ),
+    },
+  }
+}
+
+// 選択モードのアクションバー（削除／休眠する／休眠を解除）。
+// ラベル付きで下部に収まる浮遊ピルとして描く。
+function selectionActionInset(ctx: Ctx, selection: GameSelection) {
+  const data = ctx.dataObs.value
+  const validSelected = selection.selected.filter((id) =>
+    data.games.some((g) => g.id === id)
   )
+  const toDormantCount = validSelected.filter(
+    (id) => !isDormant(data, id)
+  ).length
+  const toWakeCount = validSelected.length - toDormantCount
+  const actionButton = (
+    title: string,
+    systemImage: string,
+    color: string,
+    disabled: boolean,
+    action: () => void
+  ) => (
+    <VStack
+      spacing={3}
+      padding={{ vertical: 6 }}
+      frame={{ maxWidth: "infinity" }}
+      contentShape={{ type: "rect", cornerRadius: 20 }}
+      opacity={disabled ? 0.35 : 1}
+      onTapGesture={disabled ? undefined : action}
+    >
+      <Image systemName={systemImage} font={20} foregroundStyle={color} />
+      <Text font={12} foregroundStyle={color}>
+        {title}
+      </Text>
+    </VStack>
+  )
+  return {
+    bottom: {
+      spacing: 0,
+      content: (
+        <VStack padding={{ horizontal: 16, top: 4, bottom: 8 }}>
+          <HStack
+            spacing={4}
+            padding={{ horizontal: 8, vertical: 6 }}
+            frame={{ maxWidth: "infinity" }}
+            glassEffect={{
+              glass: UIGlass.regular().interactive(),
+              shape: { type: "rect", cornerRadius: 28 },
+            }}
+          >
+            {actionButton(
+              "削除",
+              "trash",
+              "systemRed",
+              !validSelected.length,
+              () => {
+                void (async () => {
+                  if (await bulkDeleteGames(ctx, validSelected)) {
+                    selection.exit()
+                  }
+                })()
+              }
+            )}
+            {actionButton(
+              "休眠する",
+              "moon.zzz",
+              "label",
+              !toDormantCount,
+              () => {
+                bulkSetDormant(ctx, validSelected, true)
+                selection.exit()
+              }
+            )}
+            {actionButton(
+              "休眠を解除",
+              "sun.max",
+              "label",
+              !toWakeCount,
+              () => {
+                bulkSetDormant(ctx, validSelected, false)
+                selection.exit()
+              }
+            )}
+          </HStack>
+        </VStack>
+      ),
+    },
+  }
 }
 
-function addOnlyToolbar(onAdd: () => void) {
-  return <Toolbar>{bottomAddItems(onAdd)}</Toolbar>
-}
-
-// Sort menu + list/grid toggle + 選択モード入口（上部）と、
-// 追加ボタン／選択モードのアクション（下ToolBar、v0.15.0）。
-// 選択モード中は上部が「すべて選択／キャンセル」になり、
-// 下ToolBarが削除・休眠・解除のアクションに切り替わる。
+// Sort menu + list/grid toggle + 選択モード入口（上部のみ）。
+// 追加ボタンと選択モードのアクションはsafeAreaInsetの浮遊バー
+// （bottomAddInset / selectionActionInset、v0.15.1）。
+// 選択モード中は上部が「すべて選択／キャンセル」になる。
 function gamesToolbar(
   ctx: Ctx,
-  onAdd: () => void,
   selection: GameSelection,
   visibleGames: Game[]
 ) {
@@ -2744,13 +2850,6 @@ function gamesToolbar(
   const data = ctx.dataObs.value
   const sort = gameSortOf(data)
   const grid = gameViewModeOf(data) === "grid"
-  const validSelected = selection.selected.filter((id) =>
-    data.games.some((g) => g.id === id)
-  )
-  const toDormantCount = validSelected.filter(
-    (id) => !isDormant(data, id)
-  ).length
-  const toWakeCount = validSelected.length - toDormantCount
   const visibleIds = visibleGames.map((g) => g.id)
   const allVisibleSelected =
     visibleIds.length > 0 &&
@@ -2772,45 +2871,6 @@ function gamesToolbar(
         <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
         <ToolbarItem placement="topBarTrailing">
           <Button title="キャンセル" action={selection.exit} />
-        </ToolbarItem>
-        <ToolbarItem placement="bottomBar">
-          <Button
-            title="削除"
-            systemImage="trash"
-            role="destructive"
-            disabled={!validSelected.length}
-            action={() => {
-              void (async () => {
-                if (await bulkDeleteGames(ctx, validSelected)) {
-                  selection.exit()
-                }
-              })()
-            }}
-          />
-        </ToolbarItem>
-        <ToolbarSpacer sizing="flexible" placement="bottomBar" />
-        <ToolbarItem placement="bottomBar">
-          <Button
-            title="休眠する"
-            systemImage="moon.zzz"
-            disabled={!toDormantCount}
-            action={() => {
-              bulkSetDormant(ctx, validSelected, true)
-              selection.exit()
-            }}
-          />
-        </ToolbarItem>
-        <ToolbarSpacer sizing="fixed" placement="bottomBar" />
-        <ToolbarItem placement="bottomBar">
-          <Button
-            title="休眠を解除"
-            systemImage="sun.max"
-            disabled={!toWakeCount}
-            action={() => {
-              bulkSetDormant(ctx, validSelected, false)
-              selection.exit()
-            }}
-          />
         </ToolbarItem>
       </Toolbar>
     )
@@ -2846,7 +2906,6 @@ function gamesToolbar(
           action={selection.start}
         />
       </ToolbarItem>
-      {bottomAddItems(onAdd)}
     </Toolbar>
   )
 }
@@ -3082,7 +3141,14 @@ function GameGrid({
               {selection?.selecting ? (
                 <ZStack
                   alignment="topLeading"
-                  frame={{ width: cellWidth, height: coverHeight }}
+                  // frameにalignmentを付けないと、未選択時（枠線なし）は
+                  // 小さいチェック円の箱自体がframe中央に置かれてしまう
+                  // （v0.15.1で修正）。
+                  frame={{
+                    width: cellWidth,
+                    height: coverHeight,
+                    alignment: "topLeading",
+                  }}
                 >
                   {selection.selected.includes(game.id) ? (
                     <RoundedRectangle
@@ -3297,8 +3363,7 @@ function FilterValuesPage({
     <List
       listStyle="plain"
       navigationTitle={FILTER_META[kind].title}
-      safeAreaInset={gamesBottomInset(!!data.active)}
-      toolbar={addOnlyToolbar(() => setShowAdd(true))}
+      safeAreaInset={bottomAddInset(() => setShowAdd(true), !!data.active)}
       sheet={addGameSheet(ctx, showAdd, setShowAdd)}
     >
       {values.length ? (
@@ -3378,9 +3443,13 @@ function FilteredGamesPage({
       <ScrollView
         navigationTitle={title}
         tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
-        safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
+        safeAreaInset={
+          selection.selecting
+            ? selectionActionInset(ctx, selection)
+            : bottomAddInset(() => setShowAdd(true), !!data.active)
+        }
         searchable={gamesSearchable(query, setQuery)}
-        toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
+        toolbar={gamesToolbar(ctx, selection, games)}
         sheet={addGameSheet(ctx, showAdd, setShowAdd)}
       >
         <VStack
@@ -3404,9 +3473,13 @@ function FilteredGamesPage({
       listStyle="plain"
       navigationTitle={title}
       tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
-      safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
+      safeAreaInset={
+        selection.selecting
+          ? selectionActionInset(ctx, selection)
+          : bottomAddInset(() => setShowAdd(true), !!data.active)
+      }
       searchable={gamesSearchable(query, setQuery)}
-      toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
+      toolbar={gamesToolbar(ctx, selection, games)}
       sheet={addGameSheet(ctx, showAdd, setShowAdd)}
     >
       {games.length ? (
@@ -3481,9 +3554,13 @@ function AllGamesPage({
       <ScrollView
         navigationTitle={title}
         tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
-        safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
+        safeAreaInset={
+          selection.selecting
+            ? selectionActionInset(ctx, selection)
+            : bottomAddInset(() => setShowAdd(true), !!data.active)
+        }
         searchable={gamesSearchable(query, setQuery)}
-        toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
+        toolbar={gamesToolbar(ctx, selection, games)}
         sheet={sheet}
       >
         <VStack
@@ -3529,9 +3606,13 @@ function AllGamesPage({
       listStyle="plain"
       navigationTitle={title}
       tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
-      safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
+      safeAreaInset={
+        selection.selecting
+          ? selectionActionInset(ctx, selection)
+          : bottomAddInset(() => setShowAdd(true), !!data.active)
+      }
       searchable={gamesSearchable(query, setQuery)}
-      toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
+      toolbar={gamesToolbar(ctx, selection, games)}
       sheet={sheet}
     >
       {games.length ? (
@@ -3592,8 +3673,7 @@ function GamesRoot({
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
-        safeAreaInset={gamesBottomInset(!!data.active)}
-        toolbar={addOnlyToolbar(() => setShowAdd(true))}
+        safeAreaInset={bottomAddInset(() => setShowAdd(true), !!data.active)}
         sheet={addGameSheet(ctx, showAdd, setShowAdd)}
         navigationDestination={
           <NavigationDestination>
@@ -6442,7 +6522,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.0</Text>
+            <Text>0.15.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
