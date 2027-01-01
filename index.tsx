@@ -9,7 +9,6 @@
 
 import {
   AreaPlot,
-  BarGanttChart,
   Button,
   Chart,
   Form,
@@ -27,6 +26,7 @@ import {
   NavigationStack,
   Picker,
   ProgressView,
+  RectAreaChart,
   Rectangle,
   RoundedRectangle,
   Script,
@@ -5781,64 +5781,87 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [missingColorKey, colorExtractTick])
   // グラフはゲームごとに色分けしたスタックバー（v0.14.2）。
-  // BarStackChart＋chartForegroundStyleScaleでは実機でセグメント色が
-  // ランキングの色ドットと一致しなかったため（v0.14.4）、
-  // BarGanttChartのstart/endで自前スタックし、segmentごとに
-  // foregroundStyleで割り当て色を直接指定する。category経由の
-  // 自動配色を挟まないので、色ドットと確実に同じ色になる。
-  // 選択中はそのゲーム単色のバーになる。
-  // 記録のないバケットも高さ0のmarkを出して軸ラベルを残す。
-  // segmentの角丸は0（v0.14.5）。付けるとスタックの繋ぎ目が
-  // 丸くなってしまうため、最上部も角ばった形で統一する。
-  const chartMarks: {
-    label: string
-    start: number
-    end: number
-    foregroundStyle: string
-    cornerRadius: number
-  }[] = []
+  // v0.15.11で積みゲーグラフと同じ数値ドメイン方式の自前
+  // プロットに変更: バケットのインデックスを中心に、数値範囲
+  // マーク（RectAreaChart、xStart/xEnd/yStart/yEnd）でバーの
+  // 位置と幅を決める。カテゴリ軸の半バケット余白がなくなり、
+  // 左右の端の揃い方が積みゲーグラフと統一される。
+  // segment色はforegroundStyleで直接指定するので、ランキングの
+  // 色ドット（カバー抽出色）と確実に同じ色になる。
+  // 選択中はそのゲーム単色のバーになるが、縦軸スケールは
+  // 全ゲーム合計の最大値で固定し、切り替えで変わらない
+  // （v0.15.11）。角丸は付けない（スタックの繋ぎ目が丸く
+  // なってしまうため、v0.14.5）。
   const hours = (sec: number) => Math.round((sec / 3600) * 10000) / 10000
-  for (const d of stats.daily) {
+  const barHalfWidth = 0.31
+  const chartMarks: {
+    xStart: number
+    xEnd: number
+    yStart: number
+    yEnd: number
+    foregroundStyle: string
+  }[] = []
+  stats.daily.forEach((d, i) => {
     if (selectedGame) {
-      chartMarks.push({
-        label: d.label,
-        start: 0,
-        end: hours(d.byGame[selectedGame.id] || 0),
-        foregroundStyle: gameColor(selectedGame),
-        cornerRadius: 0,
-      })
-      continue
+      const sec = d.byGame[selectedGame.id] || 0
+      if (sec > 0) {
+        chartMarks.push({
+          xStart: i - barHalfWidth,
+          xEnd: i + barHalfWidth,
+          yStart: 0,
+          yEnd: hours(sec),
+          foregroundStyle: gameColor(selectedGame),
+        })
+      }
+      return
     }
     // 積み順がバケットごとに変わらないようゲームID順で安定させる
     const entries = Object.entries(d.byGame)
       .filter(([, sec]) => sec > 0)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    if (!entries.length) {
-      chartMarks.push({
-        label: d.label,
-        start: 0,
-        end: 0,
-        foregroundStyle: "clear",
-        cornerRadius: 0,
-      })
-      continue
-    }
     let stackedSec = 0
     for (const [gameId, sec] of entries) {
       const game = gameById.get(gameId)
       chartMarks.push({
-        label: d.label,
-        start: hours(stackedSec),
-        end: hours(stackedSec + sec),
+        xStart: i - barHalfWidth,
+        xEnd: i + barHalfWidth,
+        yStart: hours(stackedSec),
+        yEnd: hours(stackedSec + sec),
         foregroundStyle: game ? gameColor(game) : ACCENT,
-        cornerRadius: 0,
       })
       stackedSec += sec
     }
-  }
+  })
   const chartHasData = stats.daily.some((d) =>
     selectedGame ? (d.byGame[selectedGame.id] || 0) > 0 : d.sec > 0
   )
+  const chartLastIndex = Math.max(1, stats.daily.length - 1)
+  // 縦軸の上限は全ゲーム合計の最大値をきりのいい数に切り上げる。
+  // ゲーム別表示に切り替えても同じ上限を使うのでスケールが
+  // 変わらない。
+  const chartMaxHours = Math.max(
+    0,
+    ...stats.daily.map((d) => hours(d.sec))
+  )
+  const chartYMax = (() => {
+    if (chartMaxHours <= 0) return 1
+    const magnitude = Math.pow(10, Math.floor(Math.log10(chartMaxHours)))
+    const normalized = chartMaxHours / magnitude
+    const nice =
+      [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((v) => normalized <= v) ??
+      10
+    return nice * magnitude
+  })()
+  // X軸ラベル間引き（積みゲーグラフと同じ基準）。
+  const chartLabelStep =
+    stats.daily.length <= 7 ? 1 : stats.daily.length <= 12 ? 2 : 6
+  const chartLabels = stats.daily
+    .map((d, i) => ({ label: d.label, index: i }))
+    .filter(
+      ({ index }) =>
+        index % chartLabelStep === 0 ||
+        index === stats.daily.length - 1
+    )
   // 積みゲー推移。v0.15.5の日付軸（label: Date＋Dateドメイン＋
   // 軸ラベルformat）は統計タブでクラッシュし、v0.15.7のカテゴリ軸
   // では左右に半バケット余白が残って線が端に届かなかった。
@@ -6068,9 +6091,42 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
           }
         >
           {chartHasData ? (
-            <Chart frame={{ height: 180 }} chartLegend="hidden">
-              <BarGanttChart marks={chartMarks} />
-            </Chart>
+            <VStack spacing={4} listRowSeparator="hidden">
+              <Chart
+                frame={{ height: 180 }}
+                chartLegend="hidden"
+                chartXAxis="hidden"
+                chartXScale={{
+                  domain: {
+                    from: -barHalfWidth,
+                    to: chartLastIndex + barHalfWidth,
+                  },
+                  type: "linear",
+                }}
+                chartYScale={{
+                  domain: { from: 0, to: chartYMax },
+                  type: "linear",
+                }}
+              >
+                <RectAreaChart marks={chartMarks} />
+              </Chart>
+              {/* X軸ラベル行（積みゲーグラフと同じ自前配置）。
+                  右側はY軸ラベルの幅ぶん空けてプロット端に寄せる。 */}
+              <HStack
+                spacing={0}
+                frame={{ maxWidth: "infinity" }}
+                padding={{ trailing: 28 }}
+              >
+                {chartLabels.map(({ label, index }, i) => (
+                  <Group key={index}>
+                    {i > 0 ? <Spacer /> : null}
+                    <Text font={11} foregroundStyle="secondaryLabel">
+                      {label}
+                    </Text>
+                  </Group>
+                ))}
+              </HStack>
+            </VStack>
           ) : (
             <Text foregroundStyle="secondaryLabel">
               {selectedGame
@@ -6429,7 +6485,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.10</Text>
+            <Text>0.15.11</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
