@@ -2101,7 +2101,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
     <NavigationStack path={path} preferredColorScheme={appearancePref()}>
       <List
         listStyle="plain"
-        navigationTitle="PlayLog"
+        navigationTitle="フィード"
         navigationBarTitleDisplayMode="inline"
         safeAreaInset={miniPlayerInset(!!data.active)}
         navigationDestination={
@@ -6499,7 +6499,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.16.0</Text>
+            <Text>0.16.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
