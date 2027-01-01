@@ -3701,7 +3701,7 @@ function GameDetail({
               <Spacer />
               <Text fontWeight="semibold" foregroundStyle={fg}>
                 {session.source === "adjustment"
-                  ? `上書き ${fmtDuration(session.durationSec)}`
+                  ? `=${fmtDuration(session.durationSec)}`
                   : fmtDuration(session.durationSec)}
               </Text>
               </HStack>
@@ -4107,7 +4107,7 @@ function AdjustPlayTimeSheet({
             <Text>
               {isActive
                 ? "計測中は調整できません。プレイを終了してから調整してください。"
-                : "入力した時間で累計を上書きします。それ以前のセッションは累計に数えられなくなり、新しいセッションは上書きした時間に足されていきます。「上書き」として履歴に残り、削除すれば取り消せます。フィードには表示されません。"}
+                : "入力した時間で累計を上書きします。それ以前のセッションは累計に数えられなくなり、新しいセッションは上書きした時間に足されていきます。履歴には「=○時間○分」の形で残り、削除すれば取り消せます。フィードには表示されません。"}
             </Text>
           }
         >
@@ -4131,7 +4131,7 @@ function AdjustPlayTimeSheet({
           {valid ? (
             <LabeledContent title="上書き後の累計">
               <Text fontWeight="semibold">
-                {`上書き ${fmtDuration(targetSec)}`}
+                {`=${fmtDuration(targetSec)}`}
               </Text>
             </LabeledContent>
           ) : null}
@@ -4816,7 +4816,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.24</Text>
+            <Text>0.12.25</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
