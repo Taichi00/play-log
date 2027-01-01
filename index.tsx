@@ -1204,20 +1204,27 @@ function PlatformBadge({ platform }: { platform: string }) {
 // 最大の子（カバー）で決まるため、セルを押し広げない。
 // （v0.12.1で中央に出たのは、バッジだけの内側ZStackにframeを
 // 付けたためで、カバーを含むZStackのalignmentとは別問題。）
-function TrophyBadge({ size = 18, inset = 4 }: { size?: number; inset?: number }) {
+function TrophyBadge({ size = 20, inset = 4 }: { size?: number; inset?: number }) {
   return (
     <ZStack padding={{ trailing: inset, bottom: inset }}>
+      {/* 白い縁取り。カバーの色に埋もれないよう、バッジより
+          一回り大きい白丸を背面に敷く。 */}
+      <RoundedRectangle
+        fill="rgba(255,255,255,0.92)"
+        frame={{ width: size + 3, height: size + 3 }}
+        cornerRadius={999}
+      />
       <ZStack
         frame={{ width: size, height: size }}
         glassEffect={{
-          glass: UIGlass.regular().tint("#ffc107"),
+          glass: UIGlass.regular().tint("#ffab00"),
           shape: { type: "rect", cornerRadius: 999 },
         }}
       >
         <Image
           systemName="trophy.fill"
-          font={Math.round(size * 0.55)}
-          foregroundStyle="#5d4037"
+          font={Math.round(size * 0.6)}
+          foregroundStyle="#4e2600"
         />
       </ZStack>
     </ZStack>
@@ -2433,7 +2440,7 @@ function GameGrid({
             >
               <ZStack alignment="bottomTrailing">
                 <CoverImage game={game} width={118} height={157} cornerRadius={10} />
-                {isCleared(game) ? <TrophyBadge size={22} inset={7} /> : null}
+                {isCleared(game) ? <TrophyBadge size={26} inset={6} /> : null}
               </ZStack>
               {data.active && data.active.gameId === game.id ? (
                 <ZStack padding={{ top: 6, trailing: 6 }}>
@@ -4567,7 +4574,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.9</Text>
+            <Text>0.12.10</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
