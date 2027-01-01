@@ -788,7 +788,7 @@ function App() {
     openGameDetail: (gameId) => {
       // pathを組み直して詳細を最前面にする。既に別の詳細や絞り込みを
       // 開いていても二重に積まず、戻る先は「すべてのゲーム」になる。
-      gamesPath.setValue(["all", gamePage(gameId, "all")])
+      gamesPath.setValue(["all", `game:${gameId}`])
       selection.setValue("games")
     },
     requestDeleteGame: (game) => {
@@ -2347,40 +2347,16 @@ function gameContextMenu(ctx: Ctx, game: Game) {
   }
 }
 
-// Zoom-transition source ids must be unique within the namespace
-// (official docs: duplicates make the transition undefined). The same
-// game can exist on several stack pages (all-games / filtered lists),
-// so scope the id by the page it was tapped on, and carry that scope
-// in the detail page entry so sourceID points at the tapped cover:
-// page "game:<gameId>@<scope>", source id "<scope>:<gameId>".
-function gamePage(gameId: string, scope: string): string {
-  return `game:${encodeURIComponent(gameId)}@${encodeURIComponent(scope)}`
-}
-function parseGamePage(page: string): { gameId: string; scope: string } {
-  const rest = page.slice("game:".length)
-  const sep = rest.indexOf("@")
-  if (sep < 0) return { gameId: rest, scope: "all" }
-  return {
-    gameId: decodeURIComponent(rest.slice(0, sep)),
-    scope: decodeURIComponent(rest.slice(sep + 1)),
-  }
-}
-function transitionSourceId(scope: string, gameId: string): string {
-  return `${scope}:${gameId}`
-}
-
 function GameRow({
   ctx,
   game,
   namespace,
   push,
-  scope,
 }: {
   ctx: Ctx
   game: Game
   namespace?: any
   push: (page: string) => void
-  scope: string
 }) {
   const data = ctx.dataObs.value
   return (
@@ -2389,13 +2365,13 @@ function GameRow({
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       contextMenu={gameContextMenu(ctx, game)}
-      onTapGesture={() => push(gamePage(game.id, scope))}
+      onTapGesture={() => push(`game:${game.id}`)}
     >
         <ZStack
           alignment="bottomTrailing"
           matchedTransitionSource={
             namespace
-              ? { id: transitionSourceId(scope, game.id), namespace }
+              ? { id: game.id, namespace }
               : undefined
           }
         >
@@ -2441,13 +2417,11 @@ function GameGrid({
   games,
   namespace,
   push,
-  scope,
 }: {
   ctx: Ctx
   games: Game[]
   namespace?: any
   push: (page: string) => void
-  scope: string
 }) {
   const data = ctx.dataObs.value
   // Cell width assumes a 402pt screen: 402 - 16*2 (page padding)
@@ -2469,13 +2443,13 @@ function GameGrid({
             frame={{ width: 118 }}
             contentShape={{ type: "rect", cornerRadius: 10 }}
             contextMenu={gameContextMenu(ctx, game)}
-            onTapGesture={() => push(gamePage(game.id, scope))}
+            onTapGesture={() => push(`game:${game.id}`)}
           >
             <ZStack
               alignment="topTrailing"
               matchedTransitionSource={
                 namespace
-                  ? { id: transitionSourceId(scope, game.id), namespace }
+                  ? { id: game.id, namespace }
                   : undefined
               }
             >
@@ -2723,7 +2697,6 @@ function FilteredGamesPage({
     ),
     gameSortOf(data)
   )
-  const scope = `filtered:${kind}:${encodeURIComponent(value ?? "__none__")}`
   const grid = gameViewModeOf(data) === "grid"
   if (grid && games.length) {
     return (
@@ -2738,7 +2711,7 @@ function FilteredGamesPage({
           padding={{ top: 16, bottom: 16, leading: 16, trailing: 16 }}
           frame={{ maxWidth: "infinity" }}
         >
-          <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} scope={scope} />
+          <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} />
         </VStack>
       </ScrollView>
     )
@@ -2759,7 +2732,7 @@ function FilteredGamesPage({
             game={game}
             namespace={namespace}
             push={push}
-            scope={scope}
+           
           />
         ))
       ) : (
@@ -2833,7 +2806,7 @@ function AllGamesPage({
                   </Text>
                 </HStack>
               ) : null}
-              <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} scope="all" />
+              <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} />
             </VStack>
           ) : (
             <Text
@@ -2873,7 +2846,7 @@ function AllGamesPage({
               game={game}
               namespace={namespace}
               push={push}
-              scope="all"
+             
             />
           ))}
         </Section>
@@ -2945,13 +2918,11 @@ function GamesRoot({
                   />
                 )
               }
-              const { gameId, scope } = parseGamePage(page)
               return (
                 <GameDetail
                   ctx={ctx}
-                  gameId={gameId}
+                  gameId={page.slice("game:".length)}
                   namespace={namespace}
-                  scope={scope}
                 />
               )
             }}
@@ -2984,12 +2955,10 @@ function GameDetail({
   ctx,
   gameId,
   namespace,
-  scope,
 }: {
   ctx: Ctx
   gameId: string
   namespace?: any
-  scope: string
 }) {
   const data = useData(ctx)
   const game = data.games.find((g) => g.id === gameId)
@@ -3067,7 +3036,7 @@ function GameDetail({
           ? {
               type: "zoom",
               namespace,
-              sourceID: transitionSourceId(scope, gameId),
+              sourceID: gameId,
             }
           : undefined
       }
@@ -4618,7 +4587,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.13</Text>
+            <Text>0.12.14</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
