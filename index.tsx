@@ -1596,15 +1596,19 @@ function PlayingSheet({
   const data = ctx.dataObs.value
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   const [contentOpacity, setContentOpacity] = useState(0)
+  // 投稿入力欄はフェード開始と同時にマウントしてautofocusさせる。
+  // 開いた瞬間にフォーカスするとズーム遷移中にキーボードが競合するため、
+  // 遷移が落ち着くフェード開始タイミングに合わせる。
+  const [fieldReady, setFieldReady] = useState(false)
   // 開くたびにkeyが変わって再マウントされるため、マウント時を起点に
   // 遅延後フェードインすれば毎回フェードが入る。
   // (閉じている間はsheet contentへのprop更新が届かず、presented方式では
   // 2回目以降の表示を検知できなかった)
   useEffect(() => {
-    const fadeTimer = setTimeout(
-      () => setContentOpacity(1),
-      PLAYING_SHEET_FADE_DELAY_MS
-    )
+    const fadeTimer = setTimeout(() => {
+      setContentOpacity(1)
+      setFieldReady(true)
+    }, PLAYING_SHEET_FADE_DELAY_MS)
     return () => clearTimeout(fadeTimer)
   }, [])
   const active = data.active
@@ -1742,15 +1746,21 @@ function PlayingSheet({
               background="rgba(120,120,128,0.12)"
               clipShape={{ type: "rect", cornerRadius: 20 }}
             >
-              <TextField
-                title=""
-                value={draft}
-                onChanged={setDraft}
-                prompt="今思ったことをそのまま…"
-                font={17}
-                axis="vertical"
-                lineLimit={{ min: 1, max: 6 }}
-              />
+              {fieldReady ? (
+                <TextField
+                  title=""
+                  value={draft}
+                  onChanged={setDraft}
+                  prompt="今思ったことをそのまま…"
+                  font={17}
+                  axis="vertical"
+                  lineLimit={{ min: 1, max: 6 }}
+                  autofocus={true}
+                />
+              ) : (
+                // フェード開始まで入力欄の高さだけ確保しておく
+                <Text font={17}> </Text>
+              )}
               <Spacer />
               {/* 投稿ボタン専用行（右寄せ）。アイコン＋「投稿」、
                   文字サイズは入力欄に合わせて17pt。 */}
@@ -3918,7 +3928,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.4</Text>
+            <Text>0.10.5</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
