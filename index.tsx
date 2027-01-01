@@ -1263,14 +1263,19 @@ function PostRow({
   post,
   onEdit,
   onDelete,
+  onSwipeDelete,
   fg,
   fg2,
+  divider,
 }: {
   post: Post
   onEdit: () => void
   onDelete: () => void
+  // 左スワイプ削除は確認なしで即削除
+  onSwipeDelete: () => void
   fg?: string
   fg2?: string
+  divider?: string
 }) {
   const subMeta = [
     post.elapsedSec != null ? `開始から${fmtClock(post.elapsedSec)}` : null,
@@ -1286,6 +1291,28 @@ function PostRow({
       padding={{ vertical: 4 }}
       listRowSeparator="hidden"
       listRowBackground={<Rectangle fill="clear" />}
+      leadingSwipeActions={{
+        allowsFullSwipe: true,
+        actions: [
+          <Button
+            title="編集"
+            systemImage="pencil"
+            tint={ACCENT}
+            action={onEdit}
+          />,
+        ],
+      }}
+      trailingSwipeActions={{
+        allowsFullSwipe: true,
+        actions: [
+          <Button
+            title="削除"
+            systemImage="trash"
+            role="destructive"
+            action={onSwipeDelete}
+          />,
+        ],
+      }}
       contextMenu={{
         menuItems: (
           <Group>
@@ -1308,6 +1335,11 @@ function PostRow({
           {subMeta}
         </Text>
       ) : null}
+      <Rectangle
+        fill={divider ?? "rgba(120,120,128,0.35)"}
+        frame={{ maxWidth: "infinity", height: 0.5 }}
+        padding={{ top: 6 }}
+      />
     </VStack>
   )
 }
@@ -3090,6 +3122,12 @@ function GameDetail({
   const last = gameLastPlayedAt(data, gameId)
   const fg = theme?.fg
   const fg2 = theme?.fg2 ?? "secondaryLabel"
+  // カバー色背景でも見える分割線の色
+  const divider = theme
+    ? theme.dark
+      ? "rgba(255,255,255,0.28)"
+      : "rgba(0,0,0,0.16)"
+    : "rgba(120,120,128,0.35)"
   const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
   const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
   // Estimated main-story clear time (IGDB hastily) vs. own play time.
@@ -3476,11 +3514,46 @@ function GameDetail({
       >
         {sessions.length ? (
           sessions.map((session) => (
-            <HStack
+            <VStack
               key={session.id}
-              spacing={10}
+              spacing={0}
               listRowSeparator="hidden"
               listRowBackground={<Rectangle fill="clear" />}
+              leadingSwipeActions={
+                session.source !== "adjustment"
+                  ? {
+                      allowsFullSwipe: true,
+                      actions: [
+                        <Button
+                          title="編集"
+                          systemImage="pencil"
+                          tint={ACCENT}
+                          action={() => setEditingSession(session)}
+                        />,
+                      ],
+                    }
+                  : undefined
+              }
+              trailingSwipeActions={{
+                allowsFullSwipe: true,
+                actions: [
+                  <Button
+                    title={
+                      session.source === "adjustment" ? "取り消す" : "削除"
+                    }
+                    systemImage="trash"
+                    role="destructive"
+                    action={() =>
+                      ctx.update({
+                        ...ctx.data,
+                        sessions: ctx.data.sessions.filter(
+                          (s) => s.id !== session.id
+                        ),
+                      })
+                    }
+                  />,
+                ],
+              }}
               contextMenu={{
                 menuItems: (
                   <Group>
@@ -3522,6 +3595,7 @@ function GameDetail({
                 ),
               }}
             >
+              <HStack spacing={10}>
               <Image
                 systemName={
                   session.source === "timer"
@@ -3550,7 +3624,13 @@ function GameDetail({
                   ? `調整 ${fmtSignedDuration(session.durationSec)}`
                   : fmtDuration(session.durationSec)}
               </Text>
-            </HStack>
+              </HStack>
+              <Rectangle
+                fill={divider}
+                frame={{ maxWidth: "infinity", height: 0.5 }}
+                padding={{ top: 8 }}
+              />
+            </VStack>
           ))
         ) : (
           <Text
@@ -3571,6 +3651,13 @@ function GameDetail({
               post={post}
               fg={fg}
               fg2={fg2}
+              divider={divider}
+              onSwipeDelete={() =>
+                ctx.update({
+                  ...ctx.data,
+                  posts: ctx.data.posts.filter((p) => p.id !== post.id),
+                })
+              }
               onEdit={() => setEditingPost(post)}
               onDelete={() => {
                 void (async () => {
@@ -4655,7 +4742,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.18</Text>
+            <Text>0.12.19</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
