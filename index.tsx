@@ -289,6 +289,7 @@ function PillButton({
   fg,
   compact = false,
   minWidth,
+  disabled = false,
 }: {
   title: string
   systemImage?: string
@@ -297,9 +298,10 @@ function PillButton({
   fg: string
   compact?: boolean
   minWidth?: number
+  disabled?: boolean
 }) {
   return (
-    <Button buttonStyle="plain" action={action}>
+    <Button buttonStyle="plain" disabled={disabled} action={action}>
       <HStack
         spacing={6}
         frame={minWidth ? { minWidth } : undefined}
@@ -391,6 +393,10 @@ type Ctx = {
   // ゲーム一覧の選択モード中はミニプレイヤーを隠すための通知
   // （下ToolBarのアクションと重ならないように、v0.15.0）。
   setSelecting: (selecting: boolean) => void
+  // ルーレット対象（今表示されてるゲーム一覧）の報告。一覧ページが
+  // 絞り込み・検索・クリアフィルター適用後の表示中ゲームidを、
+  // 自分のpathキーと一緒にAppへ渡す（v0.19.0）。
+  reportVisibleGames: (pageKey: string, gameIds: string[]) => void
 }
 
 function App() {
@@ -414,6 +420,17 @@ function App() {
   // ゲーム追加シート。追加ボタンはナビゲーションに追従しない
   // タブレベルの固定オーバーレイ（v0.15.2）なので、状態もAppで持つ。
   const [showAddGame, setShowAddGame] = useState(false)
+  // ルーレット（v0.19.0）。対象は一覧ページから報告された表示中
+  // ゲーム。シートは開くたびkeyで再マウントして回し直す
+  // （PlayingSheetと同じ方式。閉じている間はsheet contentへの
+  // prop更新が届かないことがあるため）。
+  const [rouletteReport, setRouletteReport] = useState<{
+    pageKey: string
+    gameIds: string[]
+  } | null>(null)
+  const [roulettePool, setRoulettePool] = useState<Game[]>([])
+  const [showRoulette, setShowRoulette] = useState(false)
+  const [rouletteOpenCount, setRouletteOpenCount] = useState(0)
   const dataRef = useRef<PlayLogData>(emptyData())
   const activityRef = useRef<any>(null)
   // Live Activity pause/resume button coordination (app_intents.tsx):
@@ -902,6 +919,47 @@ function App() {
       void requestDeleteGame(game)
     },
     setSelecting: setSelectingGames,
+    reportVisibleGames: (pageKey, gameIds) => {
+      setRouletteReport((prev) =>
+        prev &&
+        prev.pageKey === pageKey &&
+        prev.gameIds.join("\n") === gameIds.join("\n")
+          ? prev
+          : { pageKey, gameIds }
+      )
+    },
+  }
+
+  // ルーレットを開く。対象は今表示されてるゲーム一覧（一覧ページ
+  // からの報告が現在のページと一致するとき）。入口リストや値一覧
+  // など一覧でない画面では、全ゲーム（クリア絞り込み適用後）を
+  // 対象にする。開いた時点の対象をスナップショットして渡すので、
+  // 回転中にデータが変わっても対象はぶれない。
+  function openRoulette() {
+    const current = dataRef.current
+    const top = gamesPath.value[gamesPath.value.length - 1] ?? ""
+    let pool: Game[]
+    if (rouletteReport && rouletteReport.pageKey === top) {
+      const byId = new Map(current.games.map((g) => [g.id, g]))
+      pool = rouletteReport.gameIds
+        .map((id) => byId.get(id))
+        .filter((g): g is Game => !!g)
+    } else {
+      pool = current.games.filter((g) =>
+        gameMatchesClearFilter(g, gameClearFilterOf(current))
+      )
+    }
+    if (pool.length < 2) {
+      void Dialog.alert({
+        title: "ルーレットできません",
+        message:
+          "対象のゲームが2本未満です。絞り込みや検索を変えてみてください。",
+      }).catch(() => {})
+      return
+    }
+    setRoulettePool(pool)
+    setRouletteOpenCount((count) => count + 1)
+    setShowRoulette(true)
   }
 
   if (!loaded) {
@@ -927,6 +985,30 @@ function App() {
             appearance === "system" ? undefined : appearance
           }
         >
+          <Group
+            sheet={{
+              isPresented: showRoulette,
+              onChanged: (presented: boolean) => {
+                if (!presented) setShowRoulette(false)
+              },
+              content: (
+                <RouletteSheet
+                  key={rouletteOpenCount}
+                  ctx={ctx}
+                  pool={roulettePool}
+                  onClose={() => setShowRoulette(false)}
+                  onOpenDetail={(gameId) => {
+                    setShowRoulette(false)
+                    // シートが閉じてから詳細へpushする（同時にやると
+                    // 遷移が競合するため少し待つ）。
+                    setTimeout(() => {
+                      gamesPath.setValue([...gamesPath.value, `game:${gameId}`])
+                    }, 380)
+                  }}
+                />
+              ),
+            }}
+          >
           <Group
             sheet={{
               isPresented: showPlaying && !!data.active,
@@ -966,6 +1048,7 @@ function App() {
               </Tab>
             </TabView>
           </Group>
+          </Group>
           <VStack
             // ミニプレイヤーは全タブ共通の通常位置（v0.16.4）。
             // ゲームタブの追加ボタンは計測中この上に浮く。
@@ -994,7 +1077,8 @@ function App() {
               </Group>
             ) : null}
           </VStack>
-          {/* ゲーム追加ボタン（v0.15.2）。各ページのsafeAreaInsetではなく
+          {/* ルーレット＋ゲーム追加ボタン（v0.15.2、ルーレットは
+              v0.19.0で追加ボタンの左隣に）。各ページのsafeAreaInsetではなく
               ミニプレイヤーと同じタブレベルのオーバーレイとして固定し、
               ページ遷移のアニメーションに追従させない。
               ゲームタブ表示中のみ・選択モード中とゲーム詳細では非表示。
@@ -1007,6 +1091,7 @@ function App() {
             "game:"
           ) ? (
             <HStack
+              spacing={12}
               padding={{
                 bottom: data.active ? 140 : 76,
                 leading: 16,
@@ -1019,6 +1104,22 @@ function App() {
               }}
             >
               <Spacer />
+              <ZStack
+                frame={{ width: 44, height: 44 }}
+                glassEffect={{
+                  glass: UIGlass.regular().interactive(),
+                  shape: { type: "rect", cornerRadius: 22 },
+                }}
+                contentShape={{ type: "rect", cornerRadius: 22 }}
+                onTapGesture={openRoulette}
+              >
+                <Image
+                  systemName="dice.fill"
+                  font={18}
+                  fontWeight="semibold"
+                  foregroundStyle="label"
+                />
+              </ZStack>
               <ZStack
                 frame={{ width: 44, height: 44 }}
                 glassEffect={{
@@ -2790,6 +2891,284 @@ function addGameSheet(
   }
 }
 
+// ---------- ルーレット（v0.19.0） ----------
+//
+// 対象は今表示されてるゲーム一覧（Appがスナップショットして渡す）。
+// 演出は横スクロール風: カバーを横一列に並べた帯をoffsetの
+// withAnimation（easeOut）で流し、減速して中央の枠に当選ゲームが
+// 止まる。ScrollView＋scrollToでも横流れ自体は可能だが、
+// スクロール速度・減速カーブの制御が橋渡し越しに不確実なため、
+// 速度を確実に決められるoffset方式にした（見た目は同じ横流れ）。
+// 帯は対象からランダムに36枚並べ（隣同士と、最後の2枚は当選と
+// 被らないようにする）、最後の1枚が当選ゲーム。
+
+const ROULETTE_ITEM_WIDTH = 92
+const ROULETTE_ITEM_HEIGHT = 122
+const ROULETTE_SPACING = 12
+const ROULETTE_STEP = ROULETTE_ITEM_WIDTH + ROULETTE_SPACING
+const ROULETTE_STRIP_COUNT = 36
+// シートが開いてから流れ始めるまで0.4秒＋流れ2.3秒で、
+// 合計2.7秒ほどで決まる（長々引っ張らない）。
+const ROULETTE_SPIN_SEC = 2.3
+
+type RouletteSpin = { strip: Game[]; winner: Game }
+
+function buildRouletteSpin(pool: Game[]): RouletteSpin {
+  const winner = pool[Math.floor(Math.random() * pool.length)]
+  const strip: Game[] = []
+  for (let i = 0; i < ROULETTE_STRIP_COUNT - 1; i++) {
+    const prev = strip[strip.length - 1]
+    const nearEnd = i >= ROULETTE_STRIP_COUNT - 3
+    // 隣同士の重複と、最後の2枚への当選の混入を避けて候補を絞る。
+    // 対象が2本だけのときは両立しないので、当選回避を優先する。
+    let candidates = pool.filter(
+      (g) => g.id !== prev?.id && !(nearEnd && g.id === winner.id)
+    )
+    if (!candidates.length) {
+      candidates = pool.filter((g) => !(nearEnd && g.id === winner.id))
+    }
+    if (!candidates.length) candidates = pool
+    strip.push(candidates[Math.floor(Math.random() * candidates.length)])
+  }
+  strip.push(winner)
+  return { strip, winner }
+}
+
+function RouletteSheet({
+  ctx,
+  pool,
+  onClose,
+  onOpenDetail,
+}: {
+  ctx: Ctx
+  pool: Game[]
+  onClose: () => void
+  onOpenDetail: (gameId: string) => void
+}) {
+  const data = useData(ctx)
+  const screenWidth =
+    typeof Device !== "undefined" && Device?.screen?.width
+      ? Device.screen.width
+      : 402
+  // 帯のindex番目のカバーが画面中央に来るoffset
+  const offsetForIndex = (index: number) =>
+    screenWidth / 2 - (index * ROULETTE_STEP + ROULETTE_ITEM_WIDTH / 2)
+  const [spin, setSpin] = useState<RouletteSpin | null>(() =>
+    pool.length >= 2 ? buildRouletteSpin(pool) : null
+  )
+  const [offsetX, setOffsetX] = useState(() => offsetForIndex(0))
+  const [spinning, setSpinning] = useState(true)
+  const [stripOpacity, setStripOpacity] = useState(1)
+  const timersRef = useRef<any[]>([])
+
+  const clearTimers = () => {
+    timersRef.current.forEach((t) => clearTimeout(t))
+    timersRef.current = []
+  }
+
+  const startSpin = (
+    next: RouletteSpin,
+    delayMs: number,
+    fadeReset = false
+  ) => {
+    clearTimers()
+    setSpin(next)
+    setSpinning(true)
+    setOffsetX(offsetForIndex(0))
+    if (fadeReset) setStripOpacity(0)
+    timersRef.current.push(
+      setTimeout(() => {
+        if (fadeReset) setStripOpacity(1)
+        withAnimation(Animation.easeOut(ROULETTE_SPIN_SEC), () => {
+          setOffsetX(offsetForIndex(next.strip.length - 1))
+        })
+        timersRef.current.push(
+          setTimeout(
+            () => setSpinning(false),
+            ROULETTE_SPIN_SEC * 1000 + 60
+          )
+        )
+      }, delayMs)
+    )
+  }
+
+  // 開くたびkeyで再マウントされるため、マウント時に1回回す。
+  useEffect(() => {
+    if (spin) startSpin(spin, 400)
+    return clearTimers
+    // 初回マウント時のみ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (!spin) return <Text> </Text>
+  const winner = spin.winner
+  const stripWidth =
+    ROULETTE_STRIP_COUNT * ROULETTE_ITEM_WIDTH +
+    (ROULETTE_STRIP_COUNT - 1) * ROULETTE_SPACING
+  const secondaryBg =
+    ctx.scheme === "dark"
+      ? "rgba(120,120,128,0.32)"
+      : "rgba(120,120,128,0.16)"
+
+  return (
+    <NavigationStack preferredColorScheme={appearancePref()}>
+      <VStack
+        spacing={0}
+        frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+        navigationTitle="ルーレット"
+        navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
+        toolbar={{
+          cancellationAction: (
+            <Button title="" systemImage="xmark" action={onClose} />
+          ),
+        }}
+      >
+        {/* カバーの帯。中央の枠に当選が止まる。 */}
+        <ZStack
+          alignment="leading"
+          frame={{
+            maxWidth: "infinity",
+            height: ROULETTE_ITEM_HEIGHT + 20,
+          }}
+          clipShape={{ type: "rect", cornerRadius: 0 }}
+          opacity={stripOpacity}
+          animation={{
+            animation: Animation.smooth({ duration: 0.25 }),
+            value: stripOpacity,
+          }}
+          padding={{ top: 16 }}
+        >
+          <HStack
+            spacing={ROULETTE_SPACING}
+            frame={{
+              width: stripWidth,
+              height: ROULETTE_ITEM_HEIGHT,
+              alignment: "leading",
+            }}
+            offset={{ x: offsetX, y: 0 }}
+          >
+            {spin.strip.map((game, i) => (
+              <ZStack
+                key={`${i}-${game.id}`}
+                opacity={
+                  spinning || i === spin.strip.length - 1 ? 1 : 0.4
+                }
+                animation={{
+                  animation: Animation.smooth({ duration: 0.3 }),
+                  value: spinning,
+                }}
+              >
+                <CoverImage
+                  game={game}
+                  width={ROULETTE_ITEM_WIDTH}
+                  height={ROULETTE_ITEM_HEIGHT}
+                  cornerRadius={10}
+                />
+              </ZStack>
+            ))}
+          </HStack>
+          <ZStack
+            frame={{
+              maxWidth: "infinity",
+              height: ROULETTE_ITEM_HEIGHT + 20,
+            }}
+          >
+            <RoundedRectangle
+              fill="clear"
+              stroke={{
+                shapeStyle: ACCENT,
+                strokeStyle: { lineWidth: 3 },
+              }}
+              frame={{
+                width: ROULETTE_ITEM_WIDTH + 10,
+                height: ROULETTE_ITEM_HEIGHT + 10,
+              }}
+              cornerRadius={14}
+            />
+          </ZStack>
+        </ZStack>
+        <VStack
+          spacing={14}
+          frame={{ maxWidth: "infinity" }}
+          padding={{ horizontal: 20, top: 18, bottom: 20 }}
+        >
+          <VStack spacing={8} frame={{ height: 64 }}>
+            {spinning ? (
+              <Group>
+                <Text
+                  font={17}
+                  fontWeight="semibold"
+                  foregroundStyle="secondaryLabel"
+                >
+                  抽選中…
+                </Text>
+                <Text font={12} foregroundStyle="secondaryLabel">
+                  {`表示中の${pool.length}本から選んでいます`}
+                </Text>
+              </Group>
+            ) : (
+              <Group>
+                <Text
+                  font={20}
+                  fontWeight="bold"
+                  lineLimit={2}
+                  multilineTextAlignment="center"
+                >
+                  {winner.title}
+                </Text>
+                <PlatformBadge platform={winner.platform} />
+              </Group>
+            )}
+          </VStack>
+          <HStack spacing={10}>
+            <PillButton
+              title="プレイ開始"
+              systemImage="play.fill"
+              compact
+              bg={spinning || data.active ? secondaryBg : ACCENT}
+              fg={spinning || data.active ? "secondaryLabel" : "white"}
+              disabled={spinning || !!data.active}
+              action={() => {
+                onClose()
+                ctx.startTimer(winner.id)
+              }}
+            />
+            <PillButton
+              title="もう一回"
+              systemImage="arrow.clockwise"
+              compact
+              bg={secondaryBg}
+              fg="label"
+              disabled={spinning}
+              action={() => startSpin(buildRouletteSpin(pool), 160, true)}
+            />
+            <PillButton
+              title="詳細を見る"
+              systemImage="info.circle"
+              compact
+              bg={secondaryBg}
+              fg="label"
+              disabled={spinning}
+              action={() => onOpenDetail(winner.id)}
+            />
+          </HStack>
+          <Text
+            font={12}
+            foregroundStyle="secondaryLabel"
+            frame={{ height: 18 }}
+          >
+            {!spinning && data.active
+              ? "計測中のためプレイ開始できません"
+              : " "}
+          </Text>
+        </VStack>
+      </VStack>
+    </NavigationStack>
+  )
+}
+
 // Filter menu（未クリア／クリア済み絞り込み＋並び替え、v0.18.0）
 // + list/grid toggle + 選択モード入口（上部）。
 // 選択モード中は上部が「すべて選択／キャンセル」になり、
@@ -3455,6 +3834,17 @@ function FilteredGamesPage({
     ),
     gameSortOf(data)
   )
+  // ルーレット対象として表示中ゲームをAppへ報告する（v0.19.0）。
+  // キーはこのページのpathエントリと一致させる。
+  const rouletteIdsKey = games.map((g) => g.id).join("\n")
+  useEffect(() => {
+    ctx.reportVisibleGames(
+      `filtered:${kind}:${encodeURIComponent(value ?? "__none__")}`,
+      rouletteIdsKey ? rouletteIdsKey.split("\n") : []
+    )
+    // ctxは毎描画作り直されるため依存はid列だけにする
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rouletteIdsKey])
   const grid = gameViewModeOf(data) === "grid"
   const selectedCount = selection.selected.filter((id) =>
     data.games.some((g) => g.id === id)
@@ -3568,6 +3958,16 @@ function AllGamesPage({
     ),
     gameSortOf(data)
   )
+  // ルーレット対象として表示中ゲームをAppへ報告する（v0.19.0）
+  const rouletteIdsKey = games.map((g) => g.id).join("\n")
+  useEffect(() => {
+    ctx.reportVisibleGames(
+      "all",
+      rouletteIdsKey ? rouletteIdsKey.split("\n") : []
+    )
+    // ctxは毎描画作り直されるため依存はid列だけにする
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rouletteIdsKey])
   const emptyMessage = searching
     ? "結果がありません"
     : clearFilter === "uncleared" && data.games.length
@@ -6456,7 +6856,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.18.0"
+            value="0.19.0"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -6725,7 +7125,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.18.0</Text>
+          <Text>0.19.0</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
