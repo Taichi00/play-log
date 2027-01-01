@@ -2112,6 +2112,8 @@ function EditPostSheet({
       <Form
         navigationTitle="投稿を編集"
         navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: <Button title="キャンセル" action={onClose} />,
           confirmationAction: (
@@ -4610,6 +4612,8 @@ function SessionEditSheet({
       <Form
         navigationTitle={session ? "記録を編集" : "手入力で記録"}
         navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: <Button title="キャンセル" action={onClose} />,
           confirmationAction: (
@@ -5568,7 +5572,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.2</Text>
+            <Text>0.14.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
