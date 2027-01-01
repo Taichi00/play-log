@@ -1059,12 +1059,22 @@ function PlatformBadge({ platform }: { platform: string }) {
 }
 
 // クリア済みトロフィーバッジ（一覧・グリッドのカバー右上/左上に重ねる）
-function TrophyBadge({ size = 20 }: { size?: number }) {
+// 機種バッジと同じUIGlass方式で、金色tintのglassEffectにする。
+function TrophyBadge({
+  size = 20,
+  offset,
+}: {
+  size?: number
+  offset?: { x: number; y: number }
+}) {
   return (
     <ZStack
       frame={{ width: size, height: size }}
-      background="#ffc107"
-      clipShape={{ type: "rect", cornerRadius: 999 }}
+      offset={offset}
+      glassEffect={{
+        glass: UIGlass.regular().tint("#ffc107"),
+        shape: { type: "rect", cornerRadius: 999 },
+      }}
     >
       <Image
         systemName="trophy.fill"
@@ -1424,7 +1434,7 @@ function TimelineClearRow({
             height={LIST_COVER.height}
             cornerRadius={LIST_COVER.cornerRadius}
           />
-          <TrophyBadge />
+          <TrophyBadge offset={{ x: -3, y: 3 }} />
         </ZStack>
         <VStack alignment="leading" spacing={4}>
           <Text font={17} fontWeight="semibold" lineLimit={1}>
@@ -2204,7 +2214,9 @@ function GameRow({
             height={LIST_COVER.height}
             cornerRadius={LIST_COVER.cornerRadius}
           />
-          {isCleared(game) ? <TrophyBadge /> : null}
+          {isCleared(game) ? (
+            <TrophyBadge offset={{ x: -3, y: 3 }} />
+          ) : null}
         </ZStack>
         <VStack alignment="leading" spacing={4}>
           <Text fontWeight="semibold" lineLimit={2}>
@@ -2274,10 +2286,15 @@ function GameGrid({
             >
               <CoverImage game={game} width={118} height={157} cornerRadius={10} />
               {isCleared(game) ? (
-                <HStack frame={{ width: 118 }} padding={{ top: 6, horizontal: 6 }}>
-                  <TrophyBadge size={24} />
-                  <Spacer />
-                </HStack>
+                // カバーと同サイズの固定コンテナ内で左上に配置する。
+                // 以前は幅118のHStackに横paddingを付けていたため実幅が
+                // 130になり、ZStack/セルのサイズ計算を押し広げていた。
+                <ZStack
+                  alignment="topLeading"
+                  frame={{ width: 118, height: 157 }}
+                >
+                  <TrophyBadge size={24} offset={{ x: 6, y: 6 }} />
+                </ZStack>
               ) : null}
               {data.active && data.active.gameId === game.id ? (
                 <Text
@@ -2287,6 +2304,7 @@ function GameGrid({
                   padding={{ horizontal: 6, vertical: 2 }}
                   background="systemGreen"
                   clipShape="capsule"
+                  offset={{ x: -6, y: 6 }}
                 >
                   プレイ中
                 </Text>
@@ -4409,7 +4427,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.0</Text>
+            <Text>0.12.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
