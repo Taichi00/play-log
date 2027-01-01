@@ -8,7 +8,7 @@
 // データは Documents/PlayLog/ に保存。認証情報はKeychainのみ。
 
 import {
-  BarChart,
+  BarStackChart,
   Button,
   Chart,
   Form,
@@ -17,6 +17,7 @@ import {
   Image,
   LabeledContent,
   LazyVGrid,
+  LineChart,
   List,
   Menu,
   Navigation,
@@ -27,6 +28,7 @@ import {
   ProgressView,
   Rectangle,
   RoundedRectangle,
+  RuleLineForValueChart,
   Script,
   ScrollView,
   Section,
@@ -4908,31 +4910,62 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const selectedGame = selectedGameId
     ? gameById.get(selectedGameId)
     : undefined
-  // グラフの各バケット: 選択中はそのゲーム分だけ、通常は全体。
-  // 色は選択中ゲーム、またはそのバケットで最も遊んだゲームの色。
-  const chartBuckets = stats.daily.map((d) => {
+  // グラフはゲームごとに色分けしたスタックバー（v0.14.2）。
+  // バケット×ゲームのmarkをBarStackChartに出し、category（ゲームID）
+  // ごとの色はchartForegroundStyleScaleでランキングの色ドットと
+  // 同じ割り当て色に固定する。選択中はそのゲーム単色のバーになる。
+  // 記録のないバケットも値0のmarkを出して軸ラベルを残す。
+  const chartColorScale: Record<string, { color: string }> = {
+    __none: { color: "clear" },
+  }
+  for (const g of ctx.data.games) {
+    chartColorScale[g.id] = { color: gameColor(g) }
+  }
+  const chartMarks: {
+    label: string
+    value: number
+    category: string
+    cornerRadius: number
+  }[] = []
+  const hours = (sec: number) => Math.round((sec / 3600) * 10000) / 10000
+  for (const d of stats.daily) {
     if (selectedGame) {
-      return {
+      chartMarks.push({
         label: d.label,
-        sec: d.byGame[selectedGame.id] || 0,
-        color: gameColor(selectedGame),
+        value: hours(d.byGame[selectedGame.id] || 0),
+        category: selectedGame.id,
+        cornerRadius: 4,
+      })
+      continue
+    }
+    // 積み順がバケットごとに変わらないようゲームID順で安定させる
+    const entries = Object.entries(d.byGame)
+      .filter(([, sec]) => sec > 0)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    if (!entries.length) {
+      chartMarks.push({
+        label: d.label,
+        value: 0,
+        category: "__none",
+        cornerRadius: 4,
+      })
+      continue
+    }
+    for (const [gameId, sec] of entries) {
+      if (!chartColorScale[gameId]) {
+        chartColorScale[gameId] = { color: ACCENT }
       }
+      chartMarks.push({
+        label: d.label,
+        value: hours(sec),
+        category: gameId,
+        cornerRadius: 2,
+      })
     }
-    let topGame: Game | undefined
-    let topSec = 0
-    for (const [gameId, sec] of Object.entries(d.byGame)) {
-      if (sec > topSec) {
-        topSec = sec
-        topGame = gameById.get(gameId)
-      }
-    }
-    return {
-      label: d.label,
-      sec: d.sec,
-      color: topGame ? gameColor(topGame) : ACCENT,
-    }
-  })
-  const maxDaily = Math.max(1, ...chartBuckets.map((d) => d.sec))
+  }
+  const chartHasData = stats.daily.some((d) =>
+    selectedGame ? (d.byGame[selectedGame.id] || 0) > 0 : d.sec > 0
+  )
   // クリア率ゲージは期間に追従せず、全登録ゲーム対象（v0.14.0）。
   // ただし編集シートで「クリア率の対象から外す」をオンにした
   // ゲーム（クリアの概念がないもの）は分母・分子とも除外する。
@@ -4944,6 +4977,11 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const totalGames = clearRateTargets.length
   const clearedGames = clearRateTargets.filter((g) => isCleared(g)).length
   const clearRatio = totalGames > 0 ? clearedGames / totalGames : 0
+  // 日時不明クリアは推移グラフに置けないので、現在値との差を
+  // 破線で示すために数えておく（v0.14.2）。
+  const unknownClearedGames = clearRateTargets.filter(
+    (g) => isCleared(g) && g.clearedAt == null
+  ).length
   const screenWidth =
     typeof Device !== "undefined" && Device?.screen?.width
       ? Device.screen.width
@@ -5101,6 +5139,56 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                   : "ゲームを登録するとクリア率が表示されます。"}
             </Text>
           </VStack>
+          {/* クリア率の推移（v0.14.2）。期間切替に追従し、クリア
+              日時が分かる記録だけを積み上げる。日時不明クリアが
+              ある場合は現在値を破線で示す。 */}
+          {totalGames > 0 ? (
+            <VStack
+              alignment="leading"
+              spacing={8}
+              frame={{ maxWidth: "infinity", alignment: "leading" }}
+              padding={{ top: 8, bottom: 4 }}
+              listRowSeparator="hidden"
+            >
+              <Text fontWeight="semibold">クリア率の推移</Text>
+              <Chart
+                frame={{ height: 140 }}
+                chartLegend="hidden"
+                chartYScale={{ domain: { from: 0, to: 1 }, type: "linear" }}
+                chartYAxis={{
+                  values: {
+                    type: "values",
+                    values: [0, 0.25, 0.5, 0.75, 1],
+                  },
+                  valueLabel: { format: "percent" },
+                }}
+              >
+                <LineChart
+                  marks={stats.clearRateTrend.map((d) => ({
+                    label: d.label,
+                    value: d.ratio,
+                    foregroundStyle: "#E1A100",
+                    lineStyle: { lineWidth: 2.5 },
+                    interpolationMethod: "stepEnd",
+                    ...(stats.clearRateTrend.length <= 12
+                      ? { symbol: "circle", symbolSize: 30 }
+                      : {}),
+                  }))}
+                />
+                {unknownClearedGames > 0 ? (
+                  <RuleLineForValueChart
+                    marks={[
+                      {
+                        value: clearRatio,
+                        foregroundStyle: "secondaryLabel",
+                        lineStyle: { lineWidth: 1, dash: [4, 4] },
+                      },
+                    ]}
+                  />
+                ) : null}
+              </Chart>
+            </VStack>
+          ) : null}
         </Section>
 
         <Section
@@ -5114,53 +5202,21 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
             </Text>
           }
         >
-          {selectedGame ? (
-            <HStack spacing={8} listRowSeparator="hidden">
-              <RoundedRectangle
-                fill={gameColor(selectedGame)}
-                frame={{ width: 12, height: 12 }}
-                cornerRadius={6}
-              />
-              <Text fontWeight="semibold" lineLimit={1}>
-                {selectedGame.title}
-              </Text>
-              <Text font={13} foregroundStyle="secondaryLabel">
-                のみ表示中
-              </Text>
-              <Spacer />
-              <Button
-                title="全体に戻す"
-                buttonStyle="borderless"
-                action={() => setSelectedGameId(null)}
-              />
-            </HStack>
-          ) : null}
-          {chartBuckets.some((d) => d.sec > 0) ? (
-            <Chart frame={{ height: 180 }} listRowSeparator="hidden">
-                <BarChart
-                  marks={chartBuckets.map((d) => ({
-                    label: d.label,
-                    value: Math.round((d.sec / 3600) * 100) / 100,
-                    foregroundStyle: d.color,
-                    cornerRadius: 4,
-                  }))}
-                />
+          {chartHasData ? (
+            <Chart
+              frame={{ height: 180 }}
+              chartLegend="hidden"
+              chartForegroundStyleScale={chartColorScale}
+            >
+              <BarStackChart marks={chartMarks} />
             </Chart>
           ) : (
-            <Text foregroundStyle="secondaryLabel" listRowSeparator="hidden">
+            <Text foregroundStyle="secondaryLabel">
               {selectedGame
                 ? "この期間にこのゲームの記録はありません。"
                 : "この期間の記録はまだありません。"}
             </Text>
           )}
-          {/* ランキングとの分割線だけ残すため、この行のseparatorは
-              表示のままにする（これより上はすべてhidden） */}
-          <Text font={12} foregroundStyle="secondaryLabel">
-            縦軸は時間（h）です。最大{fmtDuration(maxDaily)}。
-            {selectedGame
-              ? ""
-              : "バーの色はその日・月に最も遊んだゲームの色です。"}
-          </Text>
         </Section>
 
         <Section header={<Text>ゲーム別ランキング</Text>}>
@@ -5229,7 +5285,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
             stats.platforms.map((p) => (
               <VStack key={p.platform} alignment="leading" spacing={5}>
                 <HStack>
-                  <PlatformBadge platform={p.platform} />
+                  <Text fontWeight="semibold">{p.platform}</Text>
                   <Spacer />
                   <Text foregroundStyle="secondaryLabel">
                     {fmtDuration(p.sec)}（{Math.round(p.ratio * 100)}%）
@@ -5512,7 +5568,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.1</Text>
+            <Text>0.14.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

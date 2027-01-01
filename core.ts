@@ -807,9 +807,23 @@ export type Stats = {
   // (same treatment as adjustment sessions, v0.12.0).
   clearedCount: number
   // Per-bucket play seconds, with the per-game breakdown so the
-  // chart can color each bar by its most-played game and can be
-  // filtered down to a single game (v0.14.0).
+  // chart can stack segments per game and can be filtered down
+  // to a single game (v0.14.0, stacked in v0.14.2).
   daily: { label: string; sec: number; byGame: Record<string, number> }[]
+  // Clear-rate trend aligned with the daily/monthly buckets above
+  // (v0.14.2). The denominator is the current number of clear-rate
+  // target games (excludeFromClearRate games excluded); the
+  // numerator accumulates target games whose clearedAt is known
+  // and falls at or before each bucket's end. Date-unknown clears
+  // are not placed on the timeline, so the last point can sit
+  // below the current gauge value. Future buckets (later days of
+  // the month / later months of the year) are omitted.
+  clearRateTrend: {
+    label: string
+    ratio: number
+    cleared: number
+    total: number
+  }[]
   ranking: { game: Game; sec: number }[]
   platforms: { platform: string; sec: number; ratio: number }[]
 }
@@ -855,7 +869,15 @@ export function computeStats(
   // all 12 months of the year for year, last 12 months for all
   // (v0.14.0: month/year show the full span, not just elapsed part).
   const daily: Stats["daily"] = []
-  const bucket = (key: (d: Date) => string, labels: { key: string; label: string }[]) => {
+  type BucketSpec = {
+    key: string
+    label: string
+    startAt: number
+    endAt: number
+  }
+  let bucketSpecs: BucketSpec[] = []
+  const bucket = (key: (d: Date) => string, labels: BucketSpec[]) => {
+    bucketSpecs = labels
     const map = new Map<string, { sec: number; byGame: Record<string, number> }>()
     for (const s of sessions) {
       const k = key(new Date(s.startedAt))
@@ -879,9 +901,12 @@ export function computeStats(
     const labels = []
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now - i * 86400000)
+      const start = new Date(d.getFullYear(), d.getMonth(), d.getDate())
       labels.push({
         key: dayKey(d),
         label: `${d.getMonth() + 1}/${d.getDate()}`,
+        startAt: start.getTime(),
+        endAt: start.getTime() + 86400000 - 1,
       })
     }
     bucket(dayKey, labels)
@@ -895,7 +920,12 @@ export function computeStats(
     const labels = []
     for (let day = 1; day <= daysInMonth; day++) {
       const d = new Date(d0.getFullYear(), d0.getMonth(), day)
-      labels.push({ key: dayKey(d), label: `${day}` })
+      labels.push({
+        key: dayKey(d),
+        label: `${day}`,
+        startAt: d.getTime(),
+        endAt: d.getTime() + 86400000 - 1,
+      })
     }
     bucket(dayKey, labels)
   } else if (period === "year") {
@@ -907,6 +937,8 @@ export function computeStats(
       labels.push({
         key: monthKey(d),
         label: `${month + 1}月`,
+        startAt: d.getTime(),
+        endAt: new Date(d.getFullYear(), month + 1, 1).getTime() - 1,
       })
     }
     bucket(monthKey, labels)
@@ -919,10 +951,35 @@ export function computeStats(
       labels.push({
         key: monthKey(d),
         label: `${d.getMonth() + 1}月`,
+        startAt: d.getTime(),
+        endAt:
+          new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() - 1,
       })
     }
     bucket(monthKey, labels)
   }
+
+  // Clear-rate trend over the same buckets (see Stats type).
+  const clearRateTargets = data.games.filter(
+    (g) => g.excludeFromClearRate !== true
+  )
+  const datedClearAts = clearRateTargets
+    .map((g) => g.clearedAt)
+    .filter((t): t is number => t != null)
+    .sort((a, b) => a - b)
+  const clearRateTrend = bucketSpecs
+    .filter((spec) => spec.startAt <= now)
+    .map((spec) => {
+      const end = Math.min(spec.endAt, now)
+      const cleared = datedClearAts.filter((t) => t <= end).length
+      const total = clearRateTargets.length
+      return {
+        label: spec.label,
+        ratio: total > 0 ? cleared / total : 0,
+        cleared,
+        total,
+      }
+    })
 
   const byGame = new Map<string, number>()
   const byPlatform = new Map<string, number>()
@@ -976,6 +1033,7 @@ export function computeStats(
         : g.clearedAt != null && g.clearedAt >= from && g.clearedAt <= to
     ).length,
     daily,
+    clearRateTrend,
     ranking,
     platforms,
   }
