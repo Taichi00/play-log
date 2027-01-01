@@ -1496,7 +1496,11 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         }}
       >
         {daySections.length ? (
-          daySections.map((section) => (
+          daySections.map((section) => {
+            // 日付見出しの背景は直下の最初のセッションと同色にする
+            const firstStriped =
+              ((entryIndex.get(section.entries[0].key) ?? 0) % 2) === 1
+            return (
             <Section key={section.key}>
               {/* Section headerはデフォルトインセットで右に寄るため、
                   日付見出しは通常行として左端（他行と同じ20pt）に揃える */}
@@ -1508,7 +1512,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                 padding={{ top: 14, bottom: 2, horizontal: 20 }}
                 listRowInsets={0}
                 listRowSeparator="hidden"
-                listRowBackground={<Rectangle fill="systemGray5" />}
+                listRowBackground={timelineRowBackground(firstStriped)}
               >
                 {section.title}
               </Text>
@@ -1535,7 +1539,8 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                 ]
               })}
             </Section>
-          ))
+            )
+          })
         ) : (
           <Section>
             <Text
@@ -3976,7 +3981,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.9</Text>
+            <Text>0.10.10</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
