@@ -271,14 +271,184 @@ function hasJapaneseScript(value: string): boolean {
   return /[぀-ヿ一-鿿]/.test(value)
 }
 
+// Letters that NFD decomposition does not split into base + accent.
+const SPECIAL_LETTER_MAP: Record<string, string> = {
+  ß: "ss",
+  æ: "ae",
+  Æ: "Ae",
+  œ: "oe",
+  Œ: "Oe",
+  ø: "o",
+  Ø: "O",
+  đ: "d",
+  Đ: "D",
+  ł: "l",
+  Ł: "L",
+  þ: "th",
+  Þ: "Th",
+  ð: "d",
+  Ð: "D",
+}
+
+// Strip accents/diacritics: "Öoo" -> "Ooo", "Pokémon" -> "Pokemon".
+export function stripDiacritics(value: string): string {
+  return value
+    .split("")
+    .map((ch) => SPECIAL_LETTER_MAP[ch] || ch)
+    .join("")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .normalize("NFC")
+}
+
+// Search terms to try for a user query, original first. IGDB's `search`
+// tokenizes away diacritics and punctuation, so a short accented title
+// like "Öoo" can miss entirely; searching the accent-stripped variant
+// ("Ooo") as well finds it. Extra variants are only produced when they
+// actually differ from the original, so plain Japanese/English queries
+// still cost a single search.
+export function searchTermVariants(term: string): string[] {
+  const original = term.trim()
+  const variants: string[] = [original]
+  const add = (v: string) => {
+    const t = v.replace(/\s+/g, " ").trim()
+    if (
+      t &&
+      !variants.some((x) => x.toLowerCase() === t.toLowerCase())
+    ) {
+      variants.push(t)
+    }
+  }
+  const stripped = stripDiacritics(original)
+  add(stripped)
+  // Punctuation removed (apostrophes, colons, etc. can also break
+  // IGDB's tokenizer), based on the accent-stripped form.
+  add(stripped.replace(/[^\w\s぀-ヿ一-鿿]/g, " "))
+  return variants
+}
+
+// Loose comparison key for ranking: accents, case, punctuation and
+// spacing ignored, so "Öoo" and "Ooo" compare equal.
+function normalizedTitleKey(value: string): string {
+  return stripDiacritics(value)
+    .toLowerCase()
+    .replace(/[^\w぀-ヿ一-鿿]/g, "")
+}
+
 export async function searchGames(term: string): Promise<IgdbCandidate[]> {
   const trimmed = term.trim()
+  const variants = searchTermVariants(trimmed)
   const rows = await igdbQuery(
     "games",
     GAME_FIELDS + `search "${escapeApicalypse(trimmed)}"; limit 20;`
   )
-  const candidates: IgdbCandidate[] = rows.map(rowToCandidate)
+  let candidates: IgdbCandidate[] = rows.map(rowToCandidate)
   const seen = new Set(candidates.map((c) => c.igdbId))
+  const mergeRows = (extraRows: any[]) => {
+    for (const r of extraRows) {
+      if (r && typeof r.id === "number" && !seen.has(r.id)) {
+        candidates.push(rowToCandidate(r))
+        seen.add(r.id)
+      }
+    }
+  }
+
+  // Accented / punctuated / very short titles are where IGDB's `search`
+  // fails: it tokenizes diacritics away and a 3-letter term like "Öoo"
+  // (or even plain "Ooo") drowns in unrelated relevance results within
+  // the limit of 20, even though the game exists on IGDB. There is no
+  // where-filter in the primary query excluding it. So for those terms
+  // only, also try: the accent-stripped variant search, a name
+  // substring match on the original and stripped forms, an exact slug
+  // match ("Öoo" -> slug "ooo", which also lets plain "Ooo" find it),
+  // and alternative_names substring match. Plain longer queries keep
+  // costing a single search.
+  const needsFallback =
+    variants.length > 1 || normalizedTitleKey(trimmed).length <= 5
+  if (needsFallback && trimmed) {
+    const stripped = stripDiacritics(trimmed)
+    const slug = stripped
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+    const likeOriginal = `*"${escapeApicalypse(trimmed)}"*`
+    const queries: Promise<any[]>[] = []
+    for (const variant of variants.slice(1)) {
+      queries.push(
+        igdbQuery(
+          "games",
+          GAME_FIELDS + `search "${escapeApicalypse(variant)}"; limit 20;`
+        ).catch(() => [] as any[])
+      )
+    }
+    queries.push(
+      igdbQuery(
+        "games",
+        GAME_FIELDS + `where name ~ ${likeOriginal}; limit 20;`
+      ).catch(() => [] as any[])
+    )
+    if (stripped.toLowerCase() !== trimmed.toLowerCase()) {
+      queries.push(
+        igdbQuery(
+          "games",
+          GAME_FIELDS +
+            `where name ~ *"${escapeApicalypse(stripped)}"*; limit 20;`
+        ).catch(() => [] as any[])
+      )
+    }
+    if (slug) {
+      queries.push(
+        igdbQuery(
+          "games",
+          GAME_FIELDS + `where slug = "${escapeApicalypse(slug)}"; limit 5;`
+        ).catch(() => [] as any[])
+      )
+    }
+    queries.push(
+      igdbQuery(
+        "alternative_names",
+        `fields game; where name ~ ${likeOriginal}; limit 20;`
+      ).catch(() => [] as any[])
+    )
+    const results = await Promise.all(queries)
+    const altRows = results[results.length - 1]
+    for (const extraRows of results.slice(0, -1)) mergeRows(extraRows)
+    const altIds = Array.from(
+      new Set(
+        altRows
+          .map((r: any) => r && r.game)
+          .filter((id: any) => typeof id === "number" && !seen.has(id))
+      )
+    )
+    if (altIds.length) {
+      try {
+        mergeRows(
+          await igdbQuery(
+            "games",
+            GAME_FIELDS + `where id = (${altIds.join(",")}); limit 20;`
+          )
+        )
+      } catch (e) {
+        // keep whatever we already merged
+      }
+    }
+    // Exact (accent-insensitive) title matches first, then prefix,
+    // then substring; stable within each tier. This puts "Öoo" at the
+    // top instead of buried under generic "ooo" relevance hits.
+    const termKey = normalizedTitleKey(trimmed)
+    const rank = (c: IgdbCandidate) => {
+      const key = normalizedTitleKey(c.title)
+      if (key === termKey) return 0
+      if (key.startsWith(termKey)) return 1
+      if (key.includes(termKey)) return 2
+      return 3
+    }
+    candidates = candidates
+      .map((c, i) => ({ c, i }))
+      .sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i)
+      .map((x) => x.c)
+      .slice(0, 30)
+  }
 
   // Searching in Japanese often misses the English primary title, so
   // also look the term up in Japan localizations / Japanese alternative
