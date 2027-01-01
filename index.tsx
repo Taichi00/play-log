@@ -65,6 +65,8 @@ import {
   TIMER_TOGGLE_REQUEST_KEY,
   activeElapsedSec,
   computeStats,
+  coverColorFromRgb,
+  coverColorRef,
   coverPath,
   emptyData,
   fmtClock,
@@ -90,6 +92,7 @@ import {
   sortGames,
   toggledActive,
   uid,
+  validCoverColor,
   writeLiveTimerMirror,
 } from "./core"
 import {
@@ -168,9 +171,11 @@ type CoverTheme = { bg: string; fg: string; fg2: string; dark: boolean }
 
 const coverColorCache = new Map<string, CoverTheme>()
 
-// カバー画像のパレットから背景色を1色選ぶ（鮮やかさと占有率で採点し、
-// 少し濃くする）。文字色はコントラスト比で黒/白を自動選択。
-function pickArtworkTheme(palette: any[]): CoverTheme | null {
+// カバー画像のパレットから代表色を1色選ぶ（鮮やかさと占有率で採点）。
+// 詳細背景テーマと統計のゲーム色で共用する。
+function pickPaletteColor(
+  palette: any[]
+): { red: number; green: number; blue: number } | null {
   let best: any = null
   let bestScore = -1
   for (const entry of palette || []) {
@@ -187,6 +192,12 @@ function pickArtworkTheme(palette: any[]): CoverTheme | null {
       best = c
     }
   }
+  return best
+}
+
+// 背景色は代表色を少し濃くし、文字色はコントラスト比で黒/白を自動選択。
+function pickArtworkTheme(palette: any[]): CoverTheme | null {
+  const best = pickPaletteColor(palette)
   if (!best) return null
   const r = best.red * 0.85
   const g = best.green * 0.85
@@ -218,6 +229,32 @@ function ThemeBackground({ bg }: { bg: string }) {
       ignoresSafeArea
     />
   )
+}
+
+// 統計のバー／ドット用のカバー代表色を抽出する（v0.14.6）。
+// 結果はGame.coverColorに永続化されるので、抽出はカバーごとに
+// 一度だけ。解析前に108x144へ縮小してコストを抑える（代表色の
+// 判定には十分な解像度）。ローカルファイル優先、無ければURL。
+// 失敗したらnull（呼び出し側は割り当てパレット色にフォールバック）。
+async function extractCoverColor(game: Game): Promise<string | null> {
+  try {
+    const file = coverPath(game)
+    let image = file ? await UIImage.fromFile(file) : null
+    if (!image && game.coverUrl) {
+      image = await UIImage.fromURL(game.coverUrl)
+    }
+    if (!image) return null
+    const thumb = image.preparingThumbnail?.({ width: 108, height: 144 })
+    const palette =
+      (thumb ?? image)?.dominantColors?.(8) ??
+      image?.dominantColors?.(8) ??
+      []
+    const best = pickPaletteColor(palette)
+    if (!best) return null
+    return coverColorFromRgb(best.red, best.green, best.blue)
+  } catch (e) {
+    return null
+  }
 }
 
 // 当たり判定がボタン自体の範囲だけになるピル型ボタン
@@ -508,9 +545,19 @@ function App() {
     const current = dataRef.current
     update({
       ...current,
-      games: current.games.map((g) =>
-        upgraded.has(g.id) ? { ...g, ...upgraded.get(g.id) } : g
-      ),
+      games: current.games.map((g) => {
+        const up = upgraded.get(g.id)
+        if (!up) return g
+        // 同じ絵柄の高解像度化なので抽出済み代表色はそのまま使える。
+        // キーだけ新しいカバー参照に付け替える。
+        return {
+          ...g,
+          ...up,
+          coverColorKey: g.coverColor
+            ? `${up.coverFile}|${up.coverUrl}`
+            : g.coverColorKey,
+        }
+      }),
     })
   }
 
@@ -3251,6 +3298,7 @@ function GameDetail({
     }
     setTheme(null)
     let alive = true
+    const startRef = game ? coverColorRef(game) : ""
     void (async () => {
       try {
         const image = coverFile
@@ -3261,6 +3309,37 @@ function GameDetail({
         if (picked) {
           coverColorCache.set(coverKey, picked)
           if (alive) setTheme(picked)
+        }
+        // 統計用の代表色もついでに永続化する（v0.14.6）。すでに
+        // 現在のカバーで抽出済みなら何もしない。
+        const best = pickPaletteColor(palette)
+        const current = ctx.data.games.find((g) => g.id === gameId)
+        // coverKeyはフルパス入りでテーマキャッシュ用。永続化する
+        // キーはcoverColorRef（ファイル名＋URL）で統一する。
+        const ref = current ? coverColorRef(current) : ""
+        if (
+          best &&
+          current &&
+          ref === startRef &&
+          (current.coverFile || current.coverUrl) &&
+          !validCoverColor(current)
+        ) {
+          ctx.update({
+            ...ctx.data,
+            games: ctx.data.games.map((g) =>
+              g.id === gameId
+                ? {
+                    ...g,
+                    coverColor: coverColorFromRgb(
+                      best.red,
+                      best.green,
+                      best.blue
+                    ),
+                    coverColorKey: ref,
+                  }
+                : g
+            ),
+          })
         }
       } catch (e) {
         // テーマが取れなければ従来表示のまま
@@ -4014,6 +4093,9 @@ function EditGameSheet({
         ) {
           next.coverUrl = selected.coverUrl
           next.coverFile = await downloadCover(selected.coverUrl, game.id)
+          // カバーが変わったので抽出済み代表色は無効化（再抽出される）
+          next.coverColor = undefined
+          next.coverColorKey = undefined
           coverColorCache.clear()
         }
       }
@@ -4292,7 +4374,16 @@ function CoverPickerSheet({
       ctx.update({
         ...ctx.data,
         games: ctx.data.games.map((g) =>
-          g.id === game.id ? { ...g, coverUrl: candidate.url, coverFile: file } : g
+          g.id === game.id
+            ? {
+                ...g,
+                coverUrl: candidate.url,
+                coverFile: file,
+                // カバーが変わったので抽出済み代表色は無効化
+                coverColor: undefined,
+                coverColorKey: undefined,
+              }
+            : g
         ),
       })
       onClose()
@@ -4875,10 +4966,11 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 
 // ---------- stats tab ----------
 
-// 統計グラフ用のゲームごとの色。ゲームIDのハッシュで決まるので、
-// 期間やランキング順が変わっても同じゲームは同じ色になる。
-// カバー色抽出は詳細画面でしか走らないため、統計では安定した
-// 割り当て色を使う（ランキング行の色ドットと対応させる）。
+// 統計グラフ用のゲームごとの色（v0.14.6でカバー抽出色に変更）。
+// 抽出済み（Game.coverColorに永続化）ならその色を使い、未抽出・
+// カバーなし・抽出失敗の間はゲームIDハッシュの割り当て色で表示
+// して、抽出が終わり次第カバー色に切り替わる。ランキング行の
+// 色ドットも同じ関数を使うので常に対応する。
 const GAME_COLORS = [
   "#6C5CE7", // 紫（テーマカラー）
   "#00B8A9", // ティール
@@ -4895,6 +4987,8 @@ const GAME_COLORS = [
 ]
 
 function gameColor(game: Game): string {
+  const extracted = validCoverColor(game)
+  if (extracted) return extracted
   let hash = 0
   const key = `${game.id}:${game.title}`
   for (let i = 0; i < key.length; i++) {
@@ -4902,6 +4996,10 @@ function gameColor(game: Game): string {
   }
   return GAME_COLORS[hash % GAME_COLORS.length]
 }
+
+// このセッションで抽出を試したカバー（失敗しても統計を開くたびに
+// 再試行して重くならないよう、キー単位で一度だけ試す）。
+const coverColorAttempted = new Set<string>()
 
 function StatsTab({ ctx }: { ctx: Ctx }) {
   const [period, setPeriod] = useState<Period>("week")
@@ -4913,6 +5011,100 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const selectedGame = selectedGameId
     ? gameById.get(selectedGameId)
     : undefined
+  // カバー代表色の抽出（v0.14.6）: 統計に表示されるゲーム
+  // （ランキング＋グラフ内訳）だけを対象に、未抽出分を1本ずつ
+  // 順次抽出して永続化する。全ゲーム一括では走らせないので、
+  // 登録数が多くても統計を開いた瞬間に重くならない。抽出中は
+  // 割り当て色で表示され、数本ごとにまとめて反映される。
+  const visibleGameIds: string[] = []
+  const seenVisible = new Set<string>()
+  const pushVisible = (id: string) => {
+    if (!seenVisible.has(id)) {
+      seenVisible.add(id)
+      visibleGameIds.push(id)
+    }
+  }
+  if (selectedGame) pushVisible(selectedGame.id)
+  for (const r of stats.ranking) pushVisible(r.game.id)
+  const bucketTotals = new Map<string, number>()
+  for (const d of stats.daily) {
+    for (const [id, sec] of Object.entries(d.byGame)) {
+      bucketTotals.set(id, (bucketTotals.get(id) ?? 0) + sec)
+    }
+  }
+  for (const [id] of Array.from(bucketTotals.entries()).sort(
+    (a, b) => b[1] - a[1]
+  )) {
+    pushVisible(id)
+  }
+  const missingColorGames = visibleGameIds
+    .map((id) => gameById.get(id))
+    .filter(
+      (g): g is Game =>
+        !!g &&
+        !!(g.coverFile || g.coverUrl) &&
+        !validCoverColor(g) &&
+        !coverColorAttempted.has(`${g.id}|${coverColorRef(g)}`)
+    )
+  const missingColorKey = missingColorGames
+    .map((g) => `${g.id}|${coverColorRef(g)}`)
+    .join(",")
+  const colorExtractRunning = useRef(false)
+  const colorExtractRerun = useRef(false)
+  const [colorExtractTick, setColorExtractTick] = useState(0)
+  useEffect(() => {
+    if (!missingColorKey) return
+    if (colorExtractRunning.current) {
+      // 実行中に新しい対象が増えたら、終わってからもう一周する
+      colorExtractRerun.current = true
+      return
+    }
+    const targets = missingColorGames
+    colorExtractRunning.current = true
+    void (async () => {
+      const patches = new Map<
+        string,
+        { coverColor: string; coverColorKey: string }
+      >()
+      const flush = () => {
+        if (!patches.size) return
+        const batch = new Map(patches)
+        patches.clear()
+        ctx.update({
+          ...ctx.data,
+          games: ctx.data.games.map((g) => {
+            const patch = batch.get(g.id)
+            // 抽出中にカバーが変わっていたら古い色は捨てる
+            return patch && coverColorRef(g) === patch.coverColorKey
+              ? { ...g, ...patch }
+              : g
+          }),
+        })
+      }
+      try {
+        for (const game of targets) {
+          const ref = coverColorRef(game)
+          coverColorAttempted.add(`${game.id}|${ref}`)
+          const color = await extractCoverColor(game)
+          if (color) {
+            patches.set(game.id, { coverColor: color, coverColorKey: ref })
+            if (patches.size >= 6) flush()
+          }
+          // UIスレッドを塞がないよう1本ごとに譲る
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+        flush()
+      } finally {
+        colorExtractRunning.current = false
+        if (colorExtractRerun.current) {
+          colorExtractRerun.current = false
+          setColorExtractTick((t) => t + 1)
+        }
+      }
+    })()
+    // missingColorGamesはmissingColorKeyから一意に決まる
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missingColorKey, colorExtractTick])
   // グラフはゲームごとに色分けしたスタックバー（v0.14.2）。
   // BarStackChart＋chartForegroundStyleScaleでは実機でセグメント色が
   // ランキングの色ドットと一致しなかったため（v0.14.4）、
@@ -5555,7 +5747,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.5</Text>
+            <Text>0.14.6</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

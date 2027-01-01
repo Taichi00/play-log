@@ -35,6 +35,15 @@ export type Game = {
   timeToBeat?: TimeToBeat | null
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
+  // Dominant cover color (#rrggbb, saturation/lightness adjusted for
+  // chart bars and dots), extracted once and persisted so statistics
+  // never re-analyzes the image on every render (v0.14.6).
+  // coverColorKey records which cover it was extracted from
+  // ("<coverFile>|<coverUrl>"); a mismatch means the cover changed
+  // and the color must be re-extracted. Both undefined = not yet
+  // extracted (statistics falls back to an assigned palette color).
+  coverColor?: string
+  coverColorKey?: string
   // Clear record (v0.11.0): one per game. No status management
   // beyond this. `cleared` is the flag itself; `clearedAt` (epoch ms)
   // is optional so a game cleared long ago can be recorded without a
@@ -134,6 +143,77 @@ export function dataFile(): string {
 }
 export function coverPath(game: Game): string | null {
   return game.coverFile ? Path.join(coversDir(), game.coverFile) : null
+}
+
+// Identity of the current cover image. Changing the cover overwrites
+// the same local file, so the URL is part of the identity.
+export function coverColorRef(game: Game): string {
+  return `${game.coverFile ?? ""}|${game.coverUrl ?? ""}`
+}
+
+// The persisted cover color, only if it was extracted from the cover
+// the game currently has. Stale colors (cover changed since) and
+// malformed values count as not extracted yet.
+export function validCoverColor(game: Game): string | null {
+  if (
+    typeof game.coverColor === "string" &&
+    /^#[0-9a-fA-F]{6}$/.test(game.coverColor) &&
+    game.coverColorKey === coverColorRef(game) &&
+    (game.coverFile || game.coverUrl)
+  ) {
+    return game.coverColor
+  }
+  return null
+}
+
+// Adjust an extracted RGB color (components 0..1) so it stays visible
+// as a chart bar / dot on both light and dark backgrounds: saturation
+// is boosted a little and clamped, lightness is clamped away from
+// near-white and near-black. Near-gray covers stay gray (only the
+// lightness is clamped) instead of gaining a random hue.
+export function coverColorFromRgb(r: number, g: number, b: number): string {
+  const max = Math.max(r, g, b)
+  const min = Math.min(r, g, b)
+  const l = (max + min) / 2
+  const d = max - min
+  let h = 0
+  let s = 0
+  if (d > 0) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6
+    else if (max === g) h = ((b - r) / d + 2) / 6
+    else h = ((r - g) / d + 4) / 6
+  }
+  const clamp = (v: number, lo: number, hi: number) =>
+    Math.max(lo, Math.min(hi, v))
+  if (s >= 0.08) {
+    s = clamp(s * 1.15, 0.35, 0.85)
+  }
+  const l2 = clamp(l, 0.34, 0.6)
+  const hue2rgb = (p: number, q: number, t: number) => {
+    let tt = t
+    if (tt < 0) tt += 1
+    if (tt > 1) tt -= 1
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt
+    if (tt < 1 / 2) return q
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6
+    return p
+  }
+  let r2 = l2
+  let g2 = l2
+  let b2 = l2
+  if (s > 0) {
+    const q = l2 < 0.5 ? l2 * (1 + s) : l2 + s - l2 * s
+    const p = 2 * l2 - q
+    r2 = hue2rgb(p, q, h + 1 / 3)
+    g2 = hue2rgb(p, q, h)
+    b2 = hue2rgb(p, q, h - 1 / 3)
+  }
+  const toHex = (v: number) =>
+    Math.round(clamp(v, 0, 1) * 255)
+      .toString(16)
+      .padStart(2, "0")
+  return `#${toHex(r2)}${toHex(g2)}${toHex(b2)}`
 }
 
 // Live Activity UI cannot read the app Documents directory; images must
@@ -300,6 +380,24 @@ function sanitize(raw: any): PlayLogData {
           g.excludeFromClearRate !== undefined
         ) {
           const { excludeFromClearRate, ...rest } = g
+          g = rest
+        }
+        // Persisted cover color (v0.14.6): only a #rrggbb value with
+        // a string key survives; anything else is dropped and the
+        // color is simply re-extracted when statistics needs it.
+        if (
+          typeof g.coverColor !== "string" ||
+          !/^#[0-9a-fA-F]{6}$/.test(g.coverColor)
+        ) {
+          if (g.coverColor !== undefined || g.coverColorKey !== undefined) {
+            const { coverColor, coverColorKey, ...rest } = g
+            g = rest
+          }
+        } else if (
+          typeof g.coverColorKey !== "string" ||
+          !g.coverColorKey
+        ) {
+          const { coverColor, coverColorKey, ...rest } = g
           g = rest
         }
         // Validate timeToBeat so a hand-edited / old backup can't put
