@@ -3515,7 +3515,7 @@ function GameDetail({
             shadow
             whiteOutline
           />
-          <Spacer frame={{ height: 12 }} />
+          <Spacer frame={{ height: 6 }} />
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
@@ -5234,7 +5234,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.0</Text>
+            <Text>0.13.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
