@@ -106,7 +106,7 @@ import {
   searchGames,
 } from "./igdb"
 import { PlayLiveActivity, PlayState } from "./live_activity"
-import { MEDAL_PNG_BASE64 } from "./medal"
+import { MEDAL_PNG_BASE64, MEDAL_OUTLINE_PNG_BASE64 } from "./medal"
 
 declare const FileManager: any
 declare const DocumentPicker: any
@@ -1203,6 +1203,17 @@ const MEDAL_IMAGE = (() => {
   }
 })()
 
+// グリッド表示用メダル。画像の形に沿った半透明白の枠線を
+// シルエット膨張で焼き込んだ別画像（121x160、周囲8pxの余白込み）。
+// カバー画像の上でも輪郭が埋もれないようにする（v0.12.22）。
+const MEDAL_OUTLINE_IMAGE = (() => {
+  try {
+    return UIImage.fromBase64String(MEDAL_OUTLINE_PNG_BASE64)
+  } catch {
+    return null
+  }
+})()
+
 // メダル画像（実体105x144、幅:高さ=0.729）。height指定で
 // 幅は比率から正確に決める（丸めると小さい表示で比率がずれる）。
 // scaleToFitはビュー自体を親コンテナに合わせて縮める修飾子で、
@@ -1218,15 +1229,21 @@ const MEDAL_IMAGE = (() => {
 function MedalImage({
   height,
   inline = false,
+  outlined = false,
 }: {
   height: number
   inline?: boolean
+  // グリッド表示用に半透明白の枠線入り画像を使う
+  outlined?: boolean
 }) {
-  const width = (height * 105) / 144
+  // 枠線入りは121x160（周囲の余白込み）、通常は105x144
+  const ratio = outlined ? 121 / 160 : 105 / 144
+  const width = height * ratio
+  const image = outlined ? MEDAL_OUTLINE_IMAGE : MEDAL_IMAGE
   const alignmentGuide = inline
     ? { alignment: "firstTextBaseline" as const, value: height - 3 }
     : undefined
-  if (!MEDAL_IMAGE) {
+  if (!image) {
     return (
       <Image
         systemName="trophy.fill"
@@ -1239,9 +1256,9 @@ function MedalImage({
   }
   return (
     <Image
-      image={MEDAL_IMAGE}
+      image={image}
       resizable
-      aspectRatio={{ value: 105 / 144, contentMode: "fit" }}
+      aspectRatio={{ value: ratio, contentMode: "fit" }}
       frame={{ width, height }}
       fixedSize={{ horizontal: true, vertical: true }}
       alignmentGuide={alignmentGuide}
@@ -1249,10 +1266,18 @@ function MedalImage({
   )
 }
 
-function TrophyBadge({ size = 28, inset = 3 }: { size?: number; inset?: number }) {
+function TrophyBadge({
+  size = 28,
+  inset = 3,
+  outlined = false,
+}: {
+  size?: number
+  inset?: number
+  outlined?: boolean
+}) {
   return (
     <ZStack padding={{ trailing: inset, bottom: inset }}>
-      <MedalImage height={size} />
+      <MedalImage height={size} outlined={outlined} />
     </ZStack>
   )
 }
@@ -1462,9 +1487,10 @@ function fmtDayHeading(ts: number, now: number): string {
 }
 
 // フィード見出しの長押しメニュー。プレイ開始／プレイ中画面を開くに
-// 加え、終了済みセッションの見出しではセッション削除も出す（確認なしで
-// 即削除。投稿は既存のセッション削除と同じく残る）。他ゲーム計測中でも
-// 削除だけは出せるよう、項目が1つも無いときだけundefinedを返す。
+// 加え、終了済みセッションの見出しではセッション削除も出す。フィード
+// 経由の削除は確認ダイアログありで、セッション中の投稿も一緒に消す
+// （ゲーム詳細側のセッション削除は従来どおり投稿が残る）。他ゲーム
+// 計測中でも削除だけは出せるよう、項目が1つも無いときだけundefinedを返す。
 function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
   const game = entry.game
   const data = ctx.dataObs.value
@@ -1495,12 +1521,30 @@ function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
             title="セッションを削除"
             systemImage="trash"
             role="destructive"
-            action={() =>
-              ctx.update({
-                ...ctx.data,
-                sessions: ctx.data.sessions.filter((s) => s.id !== sessionId),
-              })
-            }
+            action={() => {
+              void (async () => {
+                const postCount = ctx.data.posts.filter(
+                  (p) => p.sessionId === sessionId
+                ).length
+                if (
+                  await confirmDelete(
+                    postCount > 0
+                      ? `このセッション記録を削除します。セッション中の投稿${postCount}件も一緒に削除されます。`
+                      : "このセッション記録を削除します。"
+                  )
+                ) {
+                  ctx.update({
+                    ...ctx.data,
+                    sessions: ctx.data.sessions.filter(
+                      (s) => s.id !== sessionId
+                    ),
+                    posts: ctx.data.posts.filter(
+                      (p) => p.sessionId !== sessionId
+                    ),
+                  })
+                }
+              })()
+            }}
           />
         ) : null}
       </Group>
@@ -2575,7 +2619,11 @@ function GameGrid({
             >
               <ZStack alignment="bottomTrailing">
                 <CoverImage game={game} width={118} height={157} cornerRadius={10} />
-                {isCleared(game) ? <TrophyBadge size={28} inset={4} /> : null}
+                {/* グリッドは枠線入りメダル。余白込み画像のため
+                    本体が従来28pt相当になるよう31ptで表示する */}
+                {isCleared(game) ? (
+                  <TrophyBadge size={31} inset={3} outlined />
+                ) : null}
               </ZStack>
               {data.active && data.active.gameId === game.id ? (
                 <ZStack padding={{ top: 6, trailing: 6 }}>
@@ -4771,7 +4819,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.21</Text>
+            <Text>0.12.22</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
