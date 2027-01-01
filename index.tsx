@@ -809,7 +809,7 @@ function App() {
   return (
     <NamespaceReader>
       {(namespace: any) => (
-        <ZStack alignment="bottom">
+        <ZStack alignment="bottom" tint={ACCENT}>
           <Group
             sheet={{
               isPresented: showPlaying && !!data.active,
@@ -830,7 +830,11 @@ function App() {
               ),
             }}
           >
-            <TabView selection={selection}>
+            {/* tintでタブバー・ナビバー・ボタン等のデフォルト青を
+                テーマカラーの紫に統一する（環境値として配下へ伝播）。
+                ゲーム詳細のカバー色テーマはtoolbarColorScheme側で
+                別途制御されるため競合しない。 */}
+            <TabView selection={selection} tint={ACCENT}>
               <Tab title="フィード" systemImage="text.bubble" value="feed">
                 <FeedTab ctx={ctx} />
               </Tab>
@@ -1723,7 +1727,7 @@ function PlayingSheet({
           </HStack>
           {/* 下部: 投稿フォーム。半透明背景で入力範囲を示す。
               axis="vertical"で改行可能にし、最大6行まで伸びる。
-              送信は右下のglassピルボタンから。 */}
+              送信ボタンはフォーム下部の専用行に右寄せで置く。 */}
           <HStack
             frame={{ maxWidth: "infinity" }}
             padding={{ horizontal: 20, top: 8, bottom: 20 }}
@@ -1732,8 +1736,8 @@ function PlayingSheet({
             opacity={contentOpacity}
             animation={fadeAnimation}
           >
-            <HStack
-              alignment="bottom"
+            <VStack
+              alignment="leading"
               spacing={10}
               frame={{ maxWidth: "infinity" }}
               padding={{ horizontal: 14, vertical: 12 }}
@@ -1749,29 +1753,48 @@ function PlayingSheet({
                 axis="vertical"
                 lineLimit={{ min: 1, max: 6 }}
               />
-              <Text
-                font={15}
-                fontWeight="semibold"
-                foregroundStyle={draft.trim() ? "white" : "secondaryLabel"}
-                lineLimit={1}
-                padding={{ horizontal: 16, vertical: 8 }}
-                opacity={draft.trim() ? 1 : 0.55}
-                glassEffect={{
-                  glass: draft.trim()
-                    ? UIGlass.regular().interactive().tint(ACCENT)
-                    : UIGlass.regular().tint("rgba(120,120,128,0.35)"),
-                  shape: { type: "rect", cornerRadius: 999 },
-                }}
-                contentShape={{ type: "rect", cornerRadius: 999 }}
-                onTapGesture={() => {
-                  if (!draft.trim()) return
-                  ctx.addPost(draft)
-                  setDraft("")
-                }}
-              >
-                投稿
-              </Text>
-            </HStack>
+              {/* 投稿ボタン専用行（右寄せ）。アイコン＋「投稿」、
+                  文字サイズは入力欄に合わせて17pt。 */}
+              <HStack frame={{ maxWidth: "infinity" }}>
+                <Spacer />
+                <HStack
+                  spacing={6}
+                  padding={{ horizontal: 16, vertical: 8 }}
+                  opacity={draft.trim() ? 1 : 0.55}
+                  glassEffect={{
+                    glass: draft.trim()
+                      ? UIGlass.regular().interactive().tint(ACCENT)
+                      : UIGlass.regular().tint("rgba(120,120,128,0.35)"),
+                    shape: { type: "rect", cornerRadius: 999 },
+                  }}
+                  contentShape={{ type: "rect", cornerRadius: 999 }}
+                  onTapGesture={() => {
+                    if (!draft.trim()) return
+                    ctx.addPost(draft)
+                    setDraft("")
+                  }}
+                >
+                  <Image
+                    systemName="arrow.up"
+                    font={17}
+                    fontWeight="semibold"
+                    foregroundStyle={
+                      draft.trim() ? "white" : "secondaryLabel"
+                    }
+                  />
+                  <Text
+                    font={17}
+                    fontWeight="semibold"
+                    foregroundStyle={
+                      draft.trim() ? "white" : "secondaryLabel"
+                    }
+                    lineLimit={1}
+                  >
+                    投稿
+                  </Text>
+                </HStack>
+              </HStack>
+            </VStack>
           </HStack>
         </Section>
       </List>
@@ -3897,7 +3920,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.2</Text>
+            <Text>0.10.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
