@@ -105,7 +105,7 @@ import {
   searchGames,
 } from "./igdb"
 import { PlayLiveActivity, PlayState } from "./live_activity"
-import { MEDAL_PNG_BASE64, MEDAL_OUTLINE_PNG_BASE64 } from "./medal"
+import { MEDAL_OUTLINE_PNG_BASE64 } from "./medal"
 
 declare const FileManager: any
 declare const DocumentPicker: any
@@ -1194,17 +1194,10 @@ function PlatformBadge({ platform }: { platform: string }) {
 // v0.12.5で確立した方式を維持）。カバーを子に含む
 // ZStack alignment="bottomTrailing" で右下に寄せ、インセットは
 // ラッパーのpadding（trailing/bottom）で付ける。
-const MEDAL_IMAGE = (() => {
-  try {
-    return UIImage.fromBase64String(MEDAL_PNG_BASE64)
-  } catch {
-    return null
-  }
-})()
-
-// グリッド表示用メダル。画像の形に沿った黒の枠線（透明度80%）を
+// 全メダル共通。画像の形に沿った黒の枠線（透明度80%）を
 // シルエット膨張で焼き込んだ別画像（121x160、周囲8pxの余白込み）。
-// カバー画像の上でも輪郭が埋もれないようにする（v0.12.22）。
+// カバー画像の上でも輪郭が埋もれないようにする（v0.12.22、
+// v0.12.28で全使用箇所に適用）。
 const MEDAL_OUTLINE_IMAGE = (() => {
   try {
     return UIImage.fromBase64String(MEDAL_OUTLINE_PNG_BASE64)
@@ -1228,19 +1221,23 @@ const MEDAL_OUTLINE_IMAGE = (() => {
 function MedalImage({
   height,
   inline = false,
-  outlined = false,
 }: {
+  // メダル本体（105x144部分）の高さ。枠線入り画像は周囲余白込みで
+  // 121x160のため、表示高さは160/144倍にして本体サイズを合わせる
   height: number
   inline?: boolean
-  // グリッド表示用に黒枠線（透明度80%）入り画像を使う
-  outlined?: boolean
 }) {
-  // 枠線入りは121x160（周囲の余白込み）、通常は105x144
-  const ratio = outlined ? 121 / 160 : 105 / 144
-  const width = height * ratio
-  const image = outlined ? MEDAL_OUTLINE_IMAGE : MEDAL_IMAGE
+  const ratio = 121 / 160
+  const displayHeight = (height * 160) / 144
+  const width = displayHeight * ratio
+  const image = MEDAL_OUTLINE_IMAGE
+  // ベースラインは本体下端の3pt上。本体上端は余白分（表示高さの
+  // 8/160）だけ下がるため、その分を足す
   const alignmentGuide = inline
-    ? { alignment: "firstTextBaseline" as const, value: height - 3 }
+    ? {
+        alignment: "firstTextBaseline" as const,
+        value: (displayHeight * 8) / 160 + height - 3,
+      }
     : undefined
   if (!image) {
     return (
@@ -1248,7 +1245,7 @@ function MedalImage({
         systemName="trophy.fill"
         font={Math.round(height * 0.7)}
         foregroundStyle="#e6a817"
-        frame={{ width, height }}
+        frame={{ width, height: displayHeight }}
         alignmentGuide={alignmentGuide}
       />
     )
@@ -1258,7 +1255,7 @@ function MedalImage({
       image={image}
       resizable
       aspectRatio={{ value: ratio, contentMode: "fit" }}
-      frame={{ width, height }}
+      frame={{ width, height: displayHeight }}
       fixedSize={{ horizontal: true, vertical: true }}
       alignmentGuide={alignmentGuide}
     />
@@ -1268,15 +1265,14 @@ function MedalImage({
 function TrophyBadge({
   size = 28,
   inset = 3,
-  outlined = false,
 }: {
+  // メダル本体の高さ（枠線・余白込みの表示高さはMedalImage側で換算）
   size?: number
   inset?: number
-  outlined?: boolean
 }) {
   return (
     <ZStack padding={{ trailing: inset, bottom: inset }}>
-      <MedalImage height={size} outlined={outlined} />
+      <MedalImage height={size} />
     </ZStack>
   )
 }
@@ -2618,10 +2614,8 @@ function GameGrid({
             >
               <ZStack alignment="bottomTrailing">
                 <CoverImage game={game} width={118} height={157} cornerRadius={10} />
-                {/* グリッドは枠線入りメダル。余白込み画像のため
-                    本体が従来28pt相当になるよう31ptで表示する */}
                 {isCleared(game) ? (
-                  <TrophyBadge size={31} inset={3} outlined />
+                  <TrophyBadge size={28} inset={3} />
                 ) : null}
               </ZStack>
               {data.active && data.active.gameId === game.id ? (
@@ -4816,7 +4810,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.27</Text>
+            <Text>0.12.28</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
