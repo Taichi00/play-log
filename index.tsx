@@ -2102,7 +2102,6 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
       <List
         listStyle="plain"
         navigationTitle="フィード"
-        navigationBarTitleDisplayMode="inline"
         safeAreaInset={miniPlayerInset(!!data.active)}
         navigationDestination={
           <NavigationDestination>
@@ -6499,7 +6498,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.16.1</Text>
+            <Text>0.16.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
