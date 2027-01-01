@@ -1283,9 +1283,9 @@ function TimelinePostRow({
     .filter(Boolean)
     .join(" ・ ")
   return (
-    <HStack
-      alignment="top"
-      spacing={12}
+    <VStack
+      alignment="leading"
+      spacing={4}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       padding={{
         top: 6,
@@ -1308,19 +1308,11 @@ function TimelinePostRow({
         ),
       }}
     >
-      {/* 見出しのカバー分だけ字下げして、投稿がぶら下がって見えるように */}
-      <Spacer frame={{ width: LIST_COVER.width }} />
-      <VStack
-        alignment="leading"
-        spacing={4}
-        frame={{ maxWidth: "infinity", alignment: "leading" }}
-      >
-        <Text font={17}>{post.text}</Text>
-        <Text font={13} foregroundStyle="secondaryLabel">
-          {subMeta}
-        </Text>
-      </VStack>
-    </HStack>
+      <Text font={17}>{post.text}</Text>
+      <Text font={13} foregroundStyle="secondaryLabel">
+        {subMeta}
+      </Text>
+    </VStack>
   )
 }
 
@@ -1504,19 +1496,20 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
 
         {daySections.length ? (
           daySections.map((section) => (
-            <Section
-              key={section.key}
-              header={
-                <Text
-                  font={15}
-                  fontWeight="semibold"
-                  foregroundStyle="secondaryLabel"
-                  padding={{ top: 14, bottom: 2, horizontal: 20 }}
-                >
-                  {section.title}
-                </Text>
-              }
-            >
+            <Section key={section.key}>
+              {/* Section headerはデフォルトインセットで右に寄るため、
+                  日付見出しは通常行として左端（他行と同じ20pt）に揃える */}
+              <Text
+                font={15}
+                fontWeight="semibold"
+                foregroundStyle="secondaryLabel"
+                frame={{ maxWidth: "infinity", alignment: "leading" }}
+                padding={{ top: 14, bottom: 2, horizontal: 20 }}
+                listRowInsets={0}
+                listRowSeparator="hidden"
+              >
+                {section.title}
+              </Text>
               {section.entries.flatMap((entry) => [
                 <TimelineSessionHeader
                   key={entry.key}
@@ -3868,7 +3861,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.9.3</Text>
+            <Text>0.9.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
