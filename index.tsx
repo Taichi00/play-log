@@ -292,7 +292,8 @@ type Ctx = {
   resumeTimer: () => void
   finishTimer: () => void
   discardTimer: () => void
-  addPost: (text: string) => void
+  // 投稿できたらtrue（空文字・未計測時はfalseで何もしない）。
+  addPost: (text: string) => boolean
   openPlaying: () => void
   // ゲームタブへ切り替えて、そのゲームの詳細ビューを開く。
   openGameDetail: (gameId: string) => void
@@ -714,7 +715,7 @@ function App() {
 
   function addPost(text: string) {
     const current = dataRef.current
-    if (!current.active || !text.trim()) return
+    if (!current.active || !text.trim()) return false
     const post: Post = {
       id: uid(),
       gameId: current.active.gameId,
@@ -724,6 +725,7 @@ function App() {
       elapsedSec: Math.round(activeElapsedSec(current.active, Date.now())),
     }
     update({ ...current, posts: [post, ...current.posts] })
+    return true
   }
 
   // ゲーム削除の共通処理。詳細画面・長押しメニューすべてここを
@@ -1637,7 +1639,7 @@ function PlayingSheet({
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
         navigationTitle={paused ? "一時停止中" : "プレイ中"}
         navigationBarTitleDisplayMode="inline"
-        presentationDetents={[0.4]}
+        presentationDetents={[0.5]}
         presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: (
@@ -1795,9 +1797,12 @@ function PlayingSheet({
                   }}
                   contentShape={{ type: "rect", cornerRadius: 999 }}
                   onTapGesture={() => {
-                    if (!draft.trim()) return
-                    ctx.addPost(draft)
+                    // 投稿できたら下書きを消してシートを自動で閉じる
+                    // （キーボードも一緒に閉じる）。空文字等の失敗時は
+                    // そのまま開いたままにする。
+                    if (!ctx.addPost(draft)) return
                     setDraft("")
+                    onClose()
                   }}
                 >
                   <Image
@@ -3945,7 +3950,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.6</Text>
+            <Text>0.10.7</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
