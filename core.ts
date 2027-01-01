@@ -995,35 +995,24 @@ export type Stats = {
   // chart can stack segments per game and can be filtered down
   // to a single game (v0.14.0, stacked in v0.14.2).
   daily: { label: string; sec: number; byGame: Record<string, number> }[]
-  // Clear-rate trend aligned with the daily/monthly buckets above
-  // (v0.14.2). The denominator is the current number of clear-rate
-  // target games (excludeFromClearRate games excluded). The
-  // numerator starts from the date-unknown clears, treated as
-  // already cleared before the period begins (v0.14.4), and
-  // accumulates target games whose clearedAt is known and falls
-  // at or before each bucket's end, so the last point matches the
-  // current gauge value. Future buckets (later days of the month
-  // / later months of the year) are omitted.
-  clearRateTrend: {
-    label: string
-    ratio: number
-    cleared: number
-    total: number
-  }[]
   // Backlog (積みゲー) count right now (v0.15.0): games that are
-  // not cleared, not dormant and not excluded from the clear
-  // rate. Independent of the selected period, like the gauge.
+  // not cleared, not dormant and not excluded via
+  // excludeFromClearRate. Independent of the selected period.
   backlogCount: number
-  // Uncleared, non-excluded games currently dormant, i.e. the
-  // ones the backlog count leaves out because of 休眠.
-  dormantCount: number
-  // Backlog count over the same buckets as clearRateTrend.
-  // A game joins on its registration date, leaves on its clear
-  // date or 休眠開始, and rejoins on 休眠解除. Date-unknown clears
-  // count as cleared from the start (never in the backlog), and
-  // excludeFromClearRate games never count. Future buckets are
-  // omitted, and the last point equals backlogCount.
-  backlogTrend: { label: string; count: number }[]
+  // Backlog count over the daily/monthly buckets. A game joins
+  // on its registration date, leaves on its clear date or
+  // 休眠開始, and rejoins on 休眠解除. Date-unknown clears count
+  // as cleared from the start (never in the backlog), and
+  // excludeFromClearRate games never count. Month/year include
+  // future buckets too (v0.15.5: the whole month/year is shown),
+  // held flat at the current count. startAt/endAt let the UI
+  // plot on a date axis so the line reaches both chart edges.
+  backlogTrend: {
+    label: string
+    count: number
+    startAt: number
+    endAt: number
+  }[]
   ranking: { game: Game; sec: number }[]
   platforms: { platform: string; sec: number; ratio: number }[]
 }
@@ -1159,34 +1148,12 @@ export function computeStats(
     bucket(monthKey, labels)
   }
 
-  // Clear-rate trend over the same buckets (see Stats type).
+  // Games counted in the backlog: excludeFromClearRate games
+  // (no clear concept; the edit-sheet toggle was renamed to
+  // 積みゲーの対象から外す in v0.15.5) never count.
   const clearRateTargets = data.games.filter(
     (g) => g.excludeFromClearRate !== true
   )
-  const datedClearAts = clearRateTargets
-    .map((g) => g.clearedAt)
-    .filter((t): t is number => t != null)
-    .sort((a, b) => a - b)
-  // Date-unknown clears have no date to place, so they count as
-  // already cleared at the start of the period (v0.14.4). Without
-  // this the trend sat at 0% whenever most clears were undated.
-  const unknownCleared = clearRateTargets.filter(
-    (g) => isCleared(g) && g.clearedAt == null
-  ).length
-  const clearRateTrend = bucketSpecs
-    .filter((spec) => spec.startAt <= now)
-    .map((spec) => {
-      const end = Math.min(spec.endAt, now)
-      const cleared =
-        unknownCleared + datedClearAts.filter((t) => t <= end).length
-      const total = clearRateTargets.length
-      return {
-        label: spec.label,
-        ratio: total > 0 ? cleared / total : 0,
-        cleared,
-        total,
-      }
-    })
 
   // Backlog (積みゲー) count and trend (v0.15.0, see Stats type).
   // Evaluated as a state at each moment rather than by applying
@@ -1211,15 +1178,14 @@ export function computeStats(
     return count
   }
   const backlogCount = backlogAt(now)
-  const dormantCount = clearRateTargets.filter(
-    (g) => !isCleared(g) && isDormantAt(dormantEvents, g.id, now)
-  ).length
-  const backlogTrend = bucketSpecs
-    .filter((spec) => spec.startAt <= now)
-    .map((spec) => ({
-      label: spec.label,
-      count: backlogAt(Math.min(spec.endAt, now)),
-    }))
+  // Future buckets (rest of the month/year) stay at the current
+  // count so the whole span is drawn flat (v0.15.5).
+  const backlogTrend = bucketSpecs.map((spec) => ({
+    label: spec.label,
+    count: backlogAt(Math.min(spec.endAt, now)),
+    startAt: spec.startAt,
+    endAt: spec.endAt,
+  }))
 
   const byGame = new Map<string, number>()
   const byPlatform = new Map<string, number>()
@@ -1273,9 +1239,7 @@ export function computeStats(
         : g.clearedAt != null && g.clearedAt >= from && g.clearedAt <= to
     ).length,
     daily,
-    clearRateTrend,
     backlogCount,
-    dormantCount,
     backlogTrend,
     ranking,
     platforms,

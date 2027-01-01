@@ -4884,15 +4884,15 @@ function EditGameSheet({
         </Section>
 
         <Section
-          header={<Text>クリア率</Text>}
+          header={<Text>積みゲー</Text>}
           footer={
             <Text>
-              クリアの概念がないゲームは、統計タブのクリア率の対象（分母）から外せます。クリア記録そのものは消えません。
+              クリアの概念がないゲームは、統計タブの積みゲー本数の対象から外せます。クリア記録そのものは消えません。
             </Text>
           }
         >
           <Toggle
-            title="クリア率の対象から外す"
+            title="積みゲーの対象から外す"
             value={excludeFromClearRate}
             onChanged={setExcludeFromClearRate}
           />
@@ -5823,23 +5823,22 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const chartHasData = stats.daily.some((d) =>
     selectedGame ? (d.byGame[selectedGame.id] || 0) > 0 : d.sec > 0
   )
-  // クリア率ゲージは期間に追従せず、全登録ゲーム対象（v0.14.0）。
-  // ただし編集シートで「クリア率の対象から外す」をオンにした
-  // ゲーム（クリアの概念がないもの）は分母・分子とも除外する。
-  // 対象外ゲームにクリア記録があっても数えないので破綻しない。
-  const clearRateTargets = ctx.data.games.filter(
-    (g) => g.excludeFromClearRate !== true
-  )
-  const excludedGames = ctx.data.games.length - clearRateTargets.length
-  const totalGames = clearRateTargets.length
-  const clearedGames = clearRateTargets.filter((g) => isCleared(g)).length
-  const clearRatio = totalGames > 0 ? clearedGames / totalGames : 0
-  const screenWidth =
-    typeof Device !== "undefined" && Device?.screen?.width
-      ? Device.screen.width
-      : 402
-  // リスト行の内側幅（左右インセット20pt想定）からゲージ幅を決める
-  const gaugeWidth = Math.max(200, screenWidth - 48)
+  // 積みゲー推移のプロット点（v0.15.5）。カテゴリ軸だと左右に
+  // 半バケット分の余白ができて線が端まで届かないため、日付軸で
+  // 各バケットの開始位置に点を置き、最後に期間末端（最終バケット
+  // の終了位置）にも同じ値の点を足して端までつなげる。
+  const backlogPoints = [
+    ...stats.backlogTrend.map((d) => ({ at: d.startAt, count: d.count })),
+    ...(stats.backlogTrend.length
+      ? [
+          {
+            at: stats.backlogTrend[stats.backlogTrend.length - 1].endAt,
+            count:
+              stats.backlogTrend[stats.backlogTrend.length - 1].count,
+          },
+        ]
+      : []),
+  ]
 
   const periodBar = (
     <VStack
@@ -5947,95 +5946,16 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               </Text>
             </VStack>
           </HStack>
-          {/* クリア率ゲージ（積みゲー消化の目安。全登録ゲーム対象で
-              期間切替には追従しない） */}
-          <VStack
-            alignment="leading"
-            spacing={8}
-            frame={{ maxWidth: "infinity", alignment: "leading" }}
-            padding={{ top: 8, bottom: 4 }}
-            listRowSeparator="hidden"
-          >
-            <HStack spacing={8}>
-              <MedalImage height={24} />
-              <Text fontWeight="semibold">クリア率</Text>
-              <Spacer />
-              <Text font={28} fontWeight="bold">
-                {Math.round(clearRatio * 100)}%
-              </Text>
-            </HStack>
-            <ZStack alignment="leading">
-              <RoundedRectangle
-                fill="rgba(120,120,128,0.24)"
-                frame={{ width: gaugeWidth, height: 14 }}
-                cornerRadius={7}
-              />
-              {clearRatio > 0 ? (
-                <RoundedRectangle
-                  fill="#E1A100"
-                  frame={{
-                    width: Math.max(14, clearRatio * gaugeWidth),
-                    height: 14,
-                  }}
-                  cornerRadius={7}
-                />
-              ) : null}
-            </ZStack>
-            <Text font={13} foregroundStyle="secondaryLabel">
-              {totalGames > 0
-                ? `対象${totalGames}本中${clearedGames}本クリア・残り${totalGames - clearedGames}本${
-                    excludedGames > 0 ? `（対象外${excludedGames}本）` : ""
-                  }`
-                : ctx.data.games.length > 0
-                  ? "クリア率の対象ゲームがありません。"
-                  : "ゲームを登録するとクリア率が表示されます。"}
-            </Text>
-          </VStack>
-          {/* クリア率の推移（v0.14.2）。期間切替に追従する。
-              日時不明クリアは期間開始時点ですでにクリア済みとして
-              初期値に含め（v0.14.4）、日時が分かる記録はその日付で
-              積み上がるので、線の終点がゲージの現在値と一致する。 */}
-          {totalGames > 0 ? (
-            <VStack
-              alignment="leading"
-              spacing={8}
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
-              padding={{ top: 8, bottom: 4 }}
-              listRowSeparator="hidden"
-            >
-              <Text fontWeight="semibold">クリア率の推移</Text>
-              <Chart
-                frame={{ height: 140 }}
-                chartLegend="hidden"
-                chartYScale={{ domain: { from: 0, to: 1 }, type: "linear" }}
-                chartYAxis={{
-                  values: {
-                    type: "values",
-                    values: [0, 0.25, 0.5, 0.75, 1],
-                  },
-                  valueLabel: { format: "percent" },
-                }}
-              >
-                <LineChart
-                  marks={stats.clearRateTrend.map((d) => ({
-                    label: d.label,
-                    value: d.ratio,
-                    foregroundStyle: "#E1A100",
-                    lineStyle: { lineWidth: 2.5 },
-                    interpolationMethod: "stepEnd",
-                    ...(stats.clearRateTrend.length <= 12
-                      ? { symbol: "circle", symbolSize: 30 }
-                      : {}),
-                  }))}
-                />
-              </Chart>
-            </VStack>
-          ) : null}
-          {/* 積みゲー本数と推移（v0.15.0）。未クリア・休眠してない・
-              クリア率対象外でないゲームの数。登録で増え、クリアと
-              休眠開始で減り、休眠解除で戻る。推移は半透明で
-              塗りつぶした曲線（AreaChart＋LineChartの重ね描き）で、
-              期間切替に追従する。本数は期間に追従しない現在値。 */}
+          {/* 積みゲー本数と推移（v0.15.0、クリア率ゲージと
+              クリア率推移はv0.15.5でオミット）。未クリア・
+              休眠してない・対象外でないゲームの数。登録で増え、
+              クリアと休眠開始で減り、休眠解除で戻る。推移は
+              半透明で塗りつぶした曲線（AreaChart＋LineChartの
+              重ね描き）で期間切替に追従し、月・年は未来分も
+              含めて全体を表示する（未来は現在値のまま横ばい）。
+              プロットは日付軸でバケット開始位置に置き、最後に
+              期間末端の点も足して、線がグラフの左右の端まで
+              つながるようにする。本数は期間に追従しない現在値。 */}
           {ctx.data.games.length > 0 ? (
             <VStack
               alignment="leading"
@@ -6056,14 +5976,30 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                   {stats.backlogCount}本
                 </Text>
               </HStack>
-              <Text font={13} foregroundStyle="secondaryLabel">
-                {stats.dormantCount > 0
-                  ? `未クリアで休眠していないゲーム（休眠中${stats.dormantCount}本は含みません）`
-                  : "未クリアで休眠していないゲーム"}
-              </Text>
               <Chart
                 frame={{ height: 140 }}
                 chartLegend="hidden"
+                chartXScale={{
+                  domain: {
+                    from: new Date(stats.backlogTrend[0].startAt),
+                    to: new Date(
+                      stats.backlogTrend[stats.backlogTrend.length - 1].endAt
+                    ),
+                  },
+                  type: "date",
+                }}
+                chartXAxis={{
+                  values: {
+                    type: "values",
+                    values: stats.backlogTrend
+                      .filter(
+                        (_, i) =>
+                          stats.backlogTrend.length <= 12 || i % 5 === 0
+                      )
+                      .map((d) => new Date(d.startAt)),
+                  },
+                  valueLabel: { format: "date" },
+                }}
                 chartYScale={{
                   domain: {
                     from: 0,
@@ -6076,8 +6012,8 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                 }}
               >
                 <AreaChart
-                  marks={stats.backlogTrend.map((d) => ({
-                    label: d.label,
+                  marks={backlogPoints.map((d) => ({
+                    label: new Date(d.at),
                     value: d.count,
                     foregroundStyle: [
                       "rgba(108,92,231,0.38)",
@@ -6087,8 +6023,8 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                   }))}
                 />
                 <LineChart
-                  marks={stats.backlogTrend.map((d) => ({
-                    label: d.label,
+                  marks={backlogPoints.map((d) => ({
+                    label: new Date(d.at),
                     value: d.count,
                     foregroundStyle: ACCENT,
                     lineStyle: { lineWidth: 2.5 },
@@ -6476,7 +6412,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.4</Text>
+            <Text>0.15.5</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
