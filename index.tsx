@@ -1811,7 +1811,7 @@ function TimelinePostRow({
         spacing={4}
         frame={{ maxWidth: "infinity", alignment: "leading" }}
         padding={{
-          top: 10,
+          top: 16,
           bottom: isLast ? 14 : 12,
           horizontal: 20,
         }}
@@ -4816,7 +4816,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.25</Text>
+            <Text>0.12.26</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
