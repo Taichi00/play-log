@@ -43,6 +43,10 @@ export type Game = {
   // sanitize() normalizes it to cleared=true. Use isCleared().
   cleared?: boolean
   clearedAt?: number
+  // Games with no notion of clearing (endless / live-service etc.)
+  // can be excluded from the clear-rate gauge denominator by hand
+  // in the edit sheet (v0.14.0). undefined/false = counted.
+  excludeFromClearRate?: boolean
   createdAt: number
 }
 
@@ -287,6 +291,15 @@ function sanitize(raw: any): PlayLogData {
           g = { ...g, cleared: true }
         } else if (g.cleared !== undefined) {
           const { cleared, ...rest } = g
+          g = rest
+        }
+        // Only `excludeFromClearRate: true` survives; anything else
+        // means the game counts toward the clear-rate gauge.
+        if (
+          g.excludeFromClearRate !== true &&
+          g.excludeFromClearRate !== undefined
+        ) {
+          const { excludeFromClearRate, ...rest } = g
           g = rest
         }
         // Validate timeToBeat so a hand-edited / old backup can't put
@@ -793,7 +806,10 @@ export type Stats = {
   // no date to place, so they count only in the all-time period
   // (same treatment as adjustment sessions, v0.12.0).
   clearedCount: number
-  daily: { label: string; sec: number }[]
+  // Per-bucket play seconds, with the per-game breakdown so the
+  // chart can color each bar by its most-played game and can be
+  // filtered down to a single game (v0.14.0).
+  daily: { label: string; sec: number; byGame: Record<string, number> }[]
   ranking: { game: Game; sec: number }[]
   platforms: { platform: string; sec: number; ratio: number }[]
 }
@@ -834,17 +850,27 @@ export function computeStats(
     })
   )
 
-  // Daily buckets: last 7 days for week, days of month so far for month,
-  // months for year/all (all = last 12 months).
-  const daily: { label: string; sec: number }[] = []
+  // Daily buckets: last 7 days for week, every day of the month for
+  // month (future days stay 0 so the whole month is always shown),
+  // all 12 months of the year for year, last 12 months for all
+  // (v0.14.0: month/year show the full span, not just elapsed part).
+  const daily: Stats["daily"] = []
   const bucket = (key: (d: Date) => string, labels: { key: string; label: string }[]) => {
-    const map = new Map<string, number>()
+    const map = new Map<string, { sec: number; byGame: Record<string, number> }>()
     for (const s of sessions) {
       const k = key(new Date(s.startedAt))
-      map.set(k, (map.get(k) || 0) + s.durationSec)
+      const entry = map.get(k) || { sec: 0, byGame: {} }
+      entry.sec += s.durationSec
+      entry.byGame[s.gameId] = (entry.byGame[s.gameId] || 0) + s.durationSec
+      map.set(k, entry)
     }
     for (const { key: k, label } of labels) {
-      daily.push({ label, sec: map.get(k) || 0 })
+      const entry = map.get(k)
+      daily.push({
+        label,
+        sec: entry?.sec || 0,
+        byGame: entry?.byGame || {},
+      })
     }
   }
   const dayKey = (d: Date) =>
@@ -861,18 +887,34 @@ export function computeStats(
     bucket(dayKey, labels)
   } else if (period === "month") {
     const d0 = new Date(now)
+    const daysInMonth = new Date(
+      d0.getFullYear(),
+      d0.getMonth() + 1,
+      0
+    ).getDate()
     const labels = []
-    for (let day = 1; day <= d0.getDate(); day++) {
+    for (let day = 1; day <= daysInMonth; day++) {
       const d = new Date(d0.getFullYear(), d0.getMonth(), day)
       labels.push({ key: dayKey(d), label: `${day}` })
     }
     bucket(dayKey, labels)
+  } else if (period === "year") {
+    const monthKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}`
+    const labels = []
+    const d0 = new Date(now)
+    for (let month = 0; month < 12; month++) {
+      const d = new Date(d0.getFullYear(), month, 1)
+      labels.push({
+        key: monthKey(d),
+        label: `${month + 1}月`,
+      })
+    }
+    bucket(monthKey, labels)
   } else {
     const monthKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}`
     const labels = []
     const d0 = new Date(now)
-    const count = period === "year" ? d0.getMonth() + 1 : 12
-    for (let i = count - 1; i >= 0; i--) {
+    for (let i = 11; i >= 0; i--) {
       const d = new Date(d0.getFullYear(), d0.getMonth() - i, 1)
       labels.push({
         key: monthKey(d),
