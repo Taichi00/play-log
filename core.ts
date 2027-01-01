@@ -112,12 +112,15 @@ export type ActiveTimer = {
 
 export type GameSort = "recent" | "playtime" | "title" | "registered"
 export type GameViewMode = "list" | "grid"
+// 未クリア／クリア済み絞り込み（v0.18.0）。一覧ページ共通で保持する。
+export type GameClearFilter = "all" | "uncleared" | "cleared"
 
 export type Appearance = "system" | "light" | "dark"
 
 export type PlayLogSettings = {
   gameSort?: GameSort
   gameViewMode?: GameViewMode
+  gameClearFilter?: GameClearFilter
   appearance?: Appearance
 }
 
@@ -557,6 +560,9 @@ function sanitize(raw: any): PlayLogData {
     }
     if (["list", "grid"].includes(raw.settings.gameViewMode)) {
       settings.gameViewMode = raw.settings.gameViewMode
+    }
+    if (["all", "uncleared", "cleared"].includes(raw.settings.gameClearFilter)) {
+      settings.gameClearFilter = raw.settings.gameClearFilter
     }
     if (["system", "light", "dark"].includes(raw.settings.appearance)) {
       settings.appearance = raw.settings.appearance

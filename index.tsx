@@ -55,6 +55,7 @@ import {
   ActiveTimer,
   DormantEvent,
   Game,
+  GameClearFilter,
   GameSort,
   PLATFORM_PRESETS,
   Period,
@@ -2613,6 +2614,26 @@ function gameSortOf(data: PlayLogData): GameSort {
   return data.settings?.gameSort ?? "recent"
 }
 
+const GAME_CLEAR_FILTER_OPTIONS: { value: GameClearFilter; title: string }[] =
+  [
+    { value: "all", title: "すべて" },
+    { value: "uncleared", title: "未クリア" },
+    { value: "cleared", title: "クリア済み" },
+  ]
+
+function gameClearFilterOf(data: PlayLogData): GameClearFilter {
+  return data.settings?.gameClearFilter ?? "all"
+}
+
+function gameMatchesClearFilter(
+  game: Game,
+  filter: GameClearFilter
+): boolean {
+  if (filter === "uncleared") return !isCleared(game)
+  if (filter === "cleared") return isCleared(game)
+  return true
+}
+
 function gameViewModeOf(data: PlayLogData): "list" | "grid" {
   return data.settings?.gameViewMode ?? "list"
 }
@@ -2626,6 +2647,12 @@ function gameViewModeOf(data: PlayLogData): "list" | "grid" {
 function setGameSort(ctx: Ctx, sort: GameSort) {
   withAnimation(Animation.smooth({ duration: 0.35 }), () => {
     ctx.updateSettings({ gameSort: sort })
+  })
+}
+
+function setGameClearFilter(ctx: Ctx, filter: GameClearFilter) {
+  withAnimation(Animation.smooth({ duration: 0.35 }), () => {
+    ctx.updateSettings({ gameClearFilter: filter })
   })
 }
 
@@ -2763,7 +2790,8 @@ function addGameSheet(
   }
 }
 
-// Sort menu + list/grid toggle + 選択モード入口（上部）。
+// Filter menu（未クリア／クリア済み絞り込み＋並び替え、v0.18.0）
+// + list/grid toggle + 選択モード入口（上部）。
 // 選択モード中は上部が「すべて選択／キャンセル」になり、
 // 削除／休眠／解除のアクションは下ToolBar（bottomBar）に出る
 // （v0.15.0の形。大きなガラス円で浮く見た目はユーザーが了承）。
@@ -2777,6 +2805,7 @@ function gamesToolbar(
   // sort checkmark and toggle icon follow changes even in pushed pages.
   const data = ctx.dataObs.value
   const sort = gameSortOf(data)
+  const clearFilter = gameClearFilterOf(data)
   const grid = gameViewModeOf(data) === "grid"
   const visibleIds = visibleGames.map((g) => g.id)
   const allVisibleSelected =
@@ -2852,15 +2881,36 @@ function gamesToolbar(
   return (
     <Toolbar>
       <ToolbarItem placement="topBarTrailing">
-        <Menu title="" systemImage="arrow.up.arrow.down">
-          {GAME_SORT_OPTIONS.map((option) => (
-            <Button
-              key={option.value}
-              title={option.title}
-              systemImage={sort === option.value ? "checkmark" : undefined}
-              action={() => setGameSort(ctx, option.value)}
-            />
-          ))}
+        <Menu
+          title=""
+          systemImage={
+            clearFilter === "all"
+              ? "line.3.horizontal.decrease.circle"
+              : "line.3.horizontal.decrease.circle.fill"
+          }
+        >
+          <Section>
+            {GAME_CLEAR_FILTER_OPTIONS.map((option) => (
+              <Button
+                key={option.value}
+                title={option.title}
+                systemImage={
+                  clearFilter === option.value ? "checkmark" : undefined
+                }
+                action={() => setGameClearFilter(ctx, option.value)}
+              />
+            ))}
+          </Section>
+          <Section>
+            {GAME_SORT_OPTIONS.map((option) => (
+              <Button
+                key={option.value}
+                title={option.title}
+                systemImage={sort === option.value ? "checkmark" : undefined}
+                action={() => setGameSort(ctx, option.value)}
+              />
+            ))}
+          </Section>
         </Menu>
       </ToolbarItem>
       <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
@@ -3394,10 +3444,14 @@ function FilteredGamesPage({
   const data = useData(ctx)
   const [query, setQuery] = useState("")
   const selection = useGameSelection(ctx)
+  const clearFilter = gameClearFilterOf(data)
   const games = sortGames(
     data,
     data.games.filter(
-      (g) => gameMatchesFilter(g, kind, value) && gameMatchesQuery(g, query)
+      (g) =>
+        gameMatchesFilter(g, kind, value) &&
+        gameMatchesClearFilter(g, clearFilter) &&
+        gameMatchesQuery(g, query)
     ),
     gameSortOf(data)
   )
@@ -3475,7 +3529,13 @@ function FilteredGamesPage({
       ) : (
         <Section>
           <Text foregroundStyle="secondaryLabel">
-            {query.trim() ? "結果がありません" : "ゲームがありません"}
+            {query.trim()
+              ? "結果がありません"
+              : clearFilter === "uncleared"
+                ? "未クリアのゲームがありません"
+                : clearFilter === "cleared"
+                  ? "クリア済みのゲームがありません"
+                  : "ゲームがありません"}
           </Text>
         </Section>
       )}
@@ -3499,14 +3559,22 @@ function AllGamesPage({
   const [query, setQuery] = useState("")
   const selection = useGameSelection(ctx)
   const searching = !!query.trim()
+  const clearFilter = gameClearFilterOf(data)
   const games = sortGames(
     data,
-    data.games.filter((g) => gameMatchesQuery(g, query)),
+    data.games.filter(
+      (g) =>
+        gameMatchesClearFilter(g, clearFilter) && gameMatchesQuery(g, query)
+    ),
     gameSortOf(data)
   )
   const emptyMessage = searching
     ? "結果がありません"
-    : "まだゲームが登録されていません。下の＋から追加しよう。"
+    : clearFilter === "uncleared" && data.games.length
+      ? "未クリアのゲームがありません"
+      : clearFilter === "cleared" && data.games.length
+        ? "クリア済みのゲームがありません"
+        : "まだゲームが登録されていません。下の＋から追加しよう。"
   const selectedCount = selection.selected.filter((id) =>
     data.games.some((g) => g.id === id)
   ).length
@@ -6388,7 +6456,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.17.1"
+            value="0.18.0"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -6657,7 +6725,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.17.1</Text>
+          <Text>0.18.0</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
