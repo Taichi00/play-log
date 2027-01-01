@@ -2693,12 +2693,14 @@ function GameGrid({
   const savedColumns = gameGridColumnsOf(data)
   // Pinch zoom (Photos-app style, 3 levels: 2 / 3 / 4 columns).
   // During the pinch the whole grid scales continuously with the
-  // fingers (scaleEffect anchored at the pinch start point), and
-  // crossing a threshold reflows to the next column count with a
-  // spring. The scale is divided by the cell-width ratio of the
-  // reflow, so the on-screen cell size stays continuous across the
-  // switch instead of jumping (no double magnification). On release
-  // the scale springs back to 1 and the level is committed to
+  // fingers (scaleEffect anchored at the pinch start point).
+  // Crossing a threshold switches the column count through a short
+  // fade: the grid fades down, the reflow happens instantly while
+  // faded (no layout interpolation, which was heavy), then it
+  // fades back in. The scale is divided by the cell-width ratio of
+  // the reflow, so the on-screen cell size stays continuous across
+  // the switch instead of jumping (no double magnification). On
+  // release the scale eases back to 1 and the level is committed to
   // settings so it persists (and rides along in backups).
   // simultaneousGesture keeps scrolling, cell taps and long-press
   // menus working: a two-finger pinch is recognized alongside them.
@@ -2709,6 +2711,21 @@ function GameGrid({
   const [previewColumns, setPreviewColumns] = useState<number | null>(null)
   const pinchScale = useObservable(1)
   const pinchAnchor = useObservable<any>(null)
+  // Grid opacity for the fade-through column switch. Observable
+  // read in JSX like pinchScale, so fading does not re-render this
+  // component or recreate the gesture.
+  const gridOpacity = useObservable(1)
+  // Pending fade switch: while non-null, a fade-out is in flight
+  // and the reflow lands when the timer fires. Column/scale are
+  // derived from the latest magnification at that moment, so
+  // reversing the pinch mid-fade still lands on the right level.
+  const fadeTimer = useRef<any>(null)
+  useEffect(
+    () => () => {
+      if (fadeTimer.current != null) clearTimeout(fadeTimer.current)
+    },
+    []
+  )
   const pinchStart = useRef<number | null>(null)
   // Preview column count mirrored in a ref: the gesture closure may
   // outlive the render that created it, so it cannot trust the
@@ -2788,22 +2805,42 @@ function GameGrid({
       const effective = raw * pinchFactor.current
       pinchLastEffective.current = effective
       const next = columnsForMagnification(effective)
-      const scale = residualScale(effective, next)
+      if (fadeTimer.current != null) {
+        // Fade switch in flight: freeze the scale for the ~0.12s
+        // fade-out; the reflow below picks up the latest
+        // magnification when it lands.
+        return
+      }
       if (next !== pinchColumns.current) {
-        pinchColumns.current = next
-        // Reflow + scale compensation in one spring: cells glide to
-        // their new positions while the scale counteracts the layout
-        // size jump, so the visual size does not pop.
-        withAnimation(
-          Animation.spring({ duration: 0.45, bounce: 0.18 }),
-          () => {
-            setPreviewColumns(next)
-            pinchScale.setValue(scale)
-          }
-        )
-      } else if (Math.abs(scale - pinchScale.value) > 0.001) {
-        // Direct finger tracking, no animation lag.
-        pinchScale.setValue(scale)
+        // Fade-through switch instead of animating the reflow
+        // (interpolating every cell position was heavy): fade the
+        // grid down, swap columns + scale compensation instantly
+        // while faded, then fade back in. pinchColumns updates at
+        // reflow time, not now, so the frozen scale above stays
+        // consistent with the still-visible layout.
+        withAnimation(Animation.easeOut(0.12), () => {
+          gridOpacity.setValue(0.15)
+        })
+        fadeTimer.current = setTimeout(() => {
+          fadeTimer.current = null
+          const cols = columnsForMagnification(
+            pinchLastEffective.current ?? effective
+          )
+          pinchColumns.current = cols
+          setPreviewColumns(cols)
+          pinchScale.setValue(
+            residualScale(pinchLastEffective.current ?? effective, cols)
+          )
+          withAnimation(Animation.easeIn(0.22), () => {
+            gridOpacity.setValue(1)
+          })
+        }, 120)
+      } else {
+        const scale = residualScale(effective, next)
+        if (Math.abs(scale - pinchScale.value) > 0.001) {
+          // Direct finger tracking, no animation lag.
+          pinchScale.setValue(scale)
+        }
       }
     })
     .onEnded((v: any) => {
@@ -2816,15 +2853,23 @@ function GameGrid({
       pinchFactor.current = 1
       pinchLastRaw.current = null
       pinchLastEffective.current = null
-      // Snap to the nearest level: scale springs back to 1 around
+      // Released mid-fade: cancel the pending reflow; the commit
+      // below applies the final column count directly.
+      if (fadeTimer.current != null) {
+        clearTimeout(fadeTimer.current)
+        fadeTimer.current = null
+      }
+      // Snap to the nearest level: scale eases back to 1 around
       // the same anchor while the committed column count takes over
-      // from the preview (same value, so no visual jump).
-      withAnimation(Animation.spring({ duration: 0.45, bounce: 0.18 }), () => {
+      // from the preview. If a fade was interrupted the columns may
+      // still change here; the opacity ease-in covers that swap.
+      if (next !== start) {
+        ctx.updateSettings({ gameGridColumns: next })
+      }
+      setPreviewColumns(null)
+      withAnimation(Animation.smooth({ duration: 0.25 }), () => {
         pinchScale.setValue(1)
-        if (next !== start) {
-          ctx.updateSettings({ gameGridColumns: next })
-        }
-        setPreviewColumns(null)
+        gridOpacity.setValue(1)
       })
     })
   const cellWidth = cellWidthFor(columns)
@@ -2836,6 +2881,7 @@ function GameGrid({
     <LazyVGrid
       spacing={14}
       simultaneousGesture={pinchGesture}
+      opacity={gridOpacity.value}
       scaleEffect={{
         x: pinchScale.value,
         y: pinchScale.value,
@@ -5425,7 +5471,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.8</Text>
+            <Text>0.13.9</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
