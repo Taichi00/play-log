@@ -18,6 +18,7 @@ import {
   LabeledContent,
   LazyVGrid,
   List,
+  MagnifyGesture,
   Menu,
   Navigation,
   NamespaceReader,
@@ -108,6 +109,7 @@ import {
 import { PlayLiveActivity, PlayState } from "./live_activity"
 import { MEDAL_OUTLINE_PNG_BASE64 } from "./medal"
 
+declare const Device: any
 declare const FileManager: any
 declare const DocumentPicker: any
 declare const ShareSheet: any
@@ -2498,6 +2500,13 @@ function gameViewModeOf(data: PlayLogData): "list" | "grid" {
   return data.settings?.gameViewMode ?? "list"
 }
 
+// Grid zoom levels (pinch in/out, Photos-app style): 2 / 3 / 4
+// columns, defaulting to the original 3.
+function gameGridColumnsOf(data: PlayLogData): number {
+  const n = data.settings?.gameGridColumns
+  return n === 2 || n === 4 ? n : 3
+}
+
 // Both go through updateSettings (latest data) instead of spreading
 // ctx.data: in a pushed page ctx.data is the snapshot from when the
 // page was created, so toggling from it wrote the same value back and
@@ -2681,23 +2690,104 @@ function GameGrid({
   push: (page: string) => void
 }) {
   const data = ctx.dataObs.value
-  // Cell width assumes a 402pt screen: 402 - 16*2 (page padding)
-  // - 8*2 (column spacing) = 354, / 3 columns = 118.
+  const savedColumns = gameGridColumnsOf(data)
+  // Pinch zoom (Photos-app style, 3 levels: 2 / 3 / 4 columns).
+  // During the pinch a local preview column count follows the
+  // magnification in steps; onEnded commits it to settings so the
+  // level persists (and rides along in backups). simultaneousGesture
+  // keeps scrolling, cell taps and long-press menus working: a
+  // two-finger pinch is recognized alongside them.
+  const [previewColumns, setPreviewColumns] = useState<number | null>(null)
+  const pinchStart = useRef<number | null>(null)
+  // If the bridge re-attaches the gesture when the preview re-renders,
+  // magnification can restart from 1 mid-pinch. Detect that jump and
+  // fold it into a factor so the effective magnification stays
+  // continuous instead of snapping the preview back.
+  const pinchFactor = useRef(1)
+  const pinchLastRaw = useRef<number | null>(null)
+  const pinchLastEffective = useRef<number | null>(null)
+  const columns = previewColumns ?? savedColumns
+  const columnsForMagnification = (magnification: number) => {
+    const start = pinchStart.current ?? savedColumns
+    // Pinch out (magnification > 1) zooms in: fewer, larger cells.
+    // Pinch in zooms out: more, smaller cells. Two thresholds per
+    // direction so one long pinch can move both levels.
+    const delta =
+      magnification >= 1.7
+        ? -2
+        : magnification >= 1.25
+          ? -1
+          : magnification <= 0.58
+            ? 2
+            : magnification <= 0.8
+              ? 1
+              : 0
+    return Math.min(4, Math.max(2, start + delta))
+  }
+  const pinchGesture = MagnifyGesture(0.02)
+    .onChanged((v: any) => {
+      if (pinchStart.current == null) pinchStart.current = savedColumns
+      const raw = v.magnification
+      const lastRaw = pinchLastRaw.current
+      if (lastRaw != null && raw > 0) {
+        const ratio = raw / lastRaw
+        if (ratio < 0.8 || ratio > 1.25) {
+          pinchFactor.current *= lastRaw / raw
+        }
+      }
+      pinchLastRaw.current = raw
+      const effective = raw * pinchFactor.current
+      pinchLastEffective.current = effective
+      const next = columnsForMagnification(effective)
+      if (next !== columns) {
+        withAnimation(Animation.smooth({ duration: 0.3 }), () => {
+          setPreviewColumns(next)
+        })
+      }
+    })
+    .onEnded((v: any) => {
+      const next = columnsForMagnification(
+        pinchLastEffective.current ?? v.magnification
+      )
+      pinchStart.current = null
+      pinchFactor.current = 1
+      pinchLastRaw.current = null
+      pinchLastEffective.current = null
+      if (next !== savedColumns) {
+        withAnimation(Animation.smooth({ duration: 0.3 }), () => {
+          ctx.updateSettings({ gameGridColumns: next })
+        })
+      }
+      setPreviewColumns(null)
+    })
+  // Cell width from the screen width: outer margins stay 16pt on
+  // both sides and column spacing stays 8pt at every zoom level.
+  const screenWidth =
+    typeof Device !== "undefined" && Device?.screen?.width
+      ? Device.screen.width
+      : 402
+  const cellWidth = Math.floor(
+    (screenWidth - 16 * 2 - 8 * (columns - 1)) / columns
+  )
+  const coverHeight = Math.round((cellWidth * 157) / 118)
+  const titleFont = columns === 2 ? 15 : columns === 4 ? 12 : 13
+  const titleHeight = columns === 2 ? 40 : columns === 4 ? 30 : 34
+  const medalSize = columns === 2 ? 36 : columns === 4 ? 22 : 28
   return (
     <LazyVGrid
       spacing={14}
-      columns={[
-        { size: { type: "flexible" }, spacing: 8 },
-        { size: { type: "flexible" }, spacing: 8 },
-        { size: { type: "flexible" } },
-      ]}
+      simultaneousGesture={pinchGesture}
+      columns={Array.from({ length: columns }, (_, i) => ({
+        size: { type: "flexible" },
+        spacing: i < columns - 1 ? 8 : undefined,
+      }))}
     >
       {games.map((game) => (
           <VStack
             key={game.id}
             alignment="leading"
             spacing={6}
-            frame={{ width: 118 }}
+            frame={{ width: cellWidth }}
             contentShape={{ type: "rect", cornerRadius: 10 }}
             contextMenu={gameContextMenu(ctx, game)}
             onTapGesture={() => push(`game:${game.id}`)}
@@ -2711,9 +2801,14 @@ function GameGrid({
               }
             >
               <ZStack alignment="bottomTrailing">
-                <CoverImage game={game} width={118} height={157} cornerRadius={10} />
+                <CoverImage
+                  game={game}
+                  width={cellWidth}
+                  height={coverHeight}
+                  cornerRadius={10}
+                />
                 {isCleared(game) ? (
-                  <TrophyBadge size={28} inset={3} />
+                  <TrophyBadge size={medalSize} inset={3} />
                 ) : null}
               </ZStack>
               {data.active && data.active.gameId === game.id ? (
@@ -2732,12 +2827,12 @@ function GameGrid({
               ) : null}
             </ZStack>
             <Text
-              font={13}
+              font={titleFont}
               fontWeight="semibold"
               foregroundStyle="label"
               lineLimit={2}
               multilineTextAlignment="leading"
-              frame={{ width: 118, height: 34, alignment: "topLeading" }}
+              frame={{ width: cellWidth, height: titleHeight, alignment: "topLeading" }}
             >
               {game.title}
             </Text>
@@ -5266,7 +5361,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.6</Text>
+            <Text>0.13.7</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

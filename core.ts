@@ -90,6 +90,7 @@ export type Appearance = "system" | "light" | "dark"
 export type PlayLogSettings = {
   gameSort?: GameSort
   gameViewMode?: GameViewMode
+  gameGridColumns?: number // 2 | 3 | 4 (pinch zoom in grid view)
   appearance?: Appearance
 }
 
@@ -359,6 +360,9 @@ function sanitize(raw: any): PlayLogData {
     }
     if (["list", "grid"].includes(raw.settings.gameViewMode)) {
       settings.gameViewMode = raw.settings.gameViewMode
+    }
+    if ([2, 3, 4].includes(raw.settings.gameGridColumns)) {
+      settings.gameGridColumns = raw.settings.gameGridColumns
     }
     if (["system", "light", "dark"].includes(raw.settings.appearance)) {
       settings.appearance = raw.settings.appearance
