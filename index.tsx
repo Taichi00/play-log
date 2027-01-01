@@ -1245,14 +1245,27 @@ function FeedDivider() {
   )
 }
 
+// セッションごとの交互背景。白（systemBackground）と薄いグレー
+// （secondarySystemBackground）をシステムカラーで切り替えるので
+// ダークモードでも自然に追従する。
+function timelineRowBackground(striped: boolean) {
+  return (
+    <Rectangle
+      fill={striped ? "secondarySystemBackground" : "systemBackground"}
+    />
+  )
+}
+
 // セッション見出し行。タップでゲームタブの詳細へ移動、長押しでプレイ開始。
 function TimelineSessionHeader({
   ctx,
   entry,
+  striped,
   onTap,
 }: {
   ctx: Ctx
   entry: TimelineEntry
+  striped: boolean
   onTap: () => void
 }) {
   // プラットフォームはPlatformBadgeで出すので、metaには含めない
@@ -1276,6 +1289,7 @@ function TimelineSessionHeader({
       listRowInsets={0}
       // 分割線はFeedDividerで自前描画するのでネイティブは常に消す
       listRowSeparator="hidden"
+      listRowBackground={timelineRowBackground(striped)}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
       contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
@@ -1341,11 +1355,13 @@ function TimelineSessionHeader({
 function TimelinePostRow({
   post,
   isLast,
+  striped,
   onEdit,
   onDelete,
 }: {
   post: Post
   isLast: boolean
+  striped: boolean
   onEdit: () => void
   onDelete: () => void
 }) {
@@ -1362,6 +1378,7 @@ function TimelinePostRow({
       listRowInsets={0}
       // 投稿ごとに全幅の分割線（FeedDivider）を出す
       listRowSeparator="hidden"
+      listRowBackground={timelineRowBackground(striped)}
       contextMenu={{
         menuItems: (
           <Group>
@@ -1417,6 +1434,9 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
   const timeline = buildTimeline(data, ctx.now)
+  // 背景の交互色は日付グループをまたいでも全体で交互になるよう、
+  // 表示順の通し番号で判定する
+  const entryIndex = new Map(timeline.map((entry, i) => [entry.key, i]))
   const daySections: { key: string; title: string; entries: TimelineEntry[] }[] =
     []
   for (const entry of timeline) {
@@ -1488,26 +1508,32 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                 padding={{ top: 14, bottom: 2, horizontal: 20 }}
                 listRowInsets={0}
                 listRowSeparator="hidden"
+                listRowBackground={timelineRowBackground(false)}
               >
                 {section.title}
               </Text>
-              {section.entries.flatMap((entry) => [
-                <TimelineSessionHeader
-                  key={entry.key}
-                  ctx={ctx}
-                  entry={entry}
-                  onTap={() => ctx.openGameDetail(entry.game.id)}
-                />,
-                ...entry.posts.map((post, i) => (
-                  <TimelinePostRow
-                    key={post.id}
-                    post={post}
-                    isLast={i === entry.posts.length - 1}
-                    onEdit={() => setEditingPost(post)}
-                    onDelete={() => deletePost(post)}
-                  />
-                )),
-              ])}
+              {section.entries.flatMap((entry) => {
+                const striped = (entryIndex.get(entry.key) ?? 0) % 2 === 1
+                return [
+                  <TimelineSessionHeader
+                    key={entry.key}
+                    ctx={ctx}
+                    entry={entry}
+                    striped={striped}
+                    onTap={() => ctx.openGameDetail(entry.game.id)}
+                  />,
+                  ...entry.posts.map((post, i) => (
+                    <TimelinePostRow
+                      key={post.id}
+                      post={post}
+                      isLast={i === entry.posts.length - 1}
+                      striped={striped}
+                      onEdit={() => setEditingPost(post)}
+                      onDelete={() => deletePost(post)}
+                    />
+                  )),
+                ]
+              })}
             </Section>
           ))
         ) : (
@@ -3950,7 +3976,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.7</Text>
+            <Text>0.10.8</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
