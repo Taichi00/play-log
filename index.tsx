@@ -3340,14 +3340,15 @@ function GameDetail({
             key={`adjust:${game.id}`}
             currentSec={gameTotalSec(data, gameId)}
             isActive={!!isActive}
-            onSave={(diffSec) => {
+            onSave={(targetSec) => {
               const session: Session = {
                 id: uid(),
                 gameId,
                 startedAt: Date.now(),
                 endedAt: Date.now(),
-                durationSec: diffSec,
+                durationSec: targetSec,
                 source: "adjustment",
+                overwrite: true,
               }
               ctx.update({
                 ...ctx.data,
@@ -3658,7 +3659,9 @@ function GameDetail({
                           if (
                             await confirmDelete(
                               session.source === "adjustment"
-                                ? "この調整を取り消します。累計プレイ時間が調整前に戻ります。"
+                                ? session.overwrite
+                                  ? "この上書きを取り消します。累計プレイ時間は上書き前の計算に戻ります。"
+                                  : "この調整を取り消します。累計プレイ時間が調整前に戻ります。"
                                 : "このセッション記録を削除します。投稿は残ります。"
                             )
                           ) {
@@ -3695,14 +3698,18 @@ function GameDetail({
                   {session.source === "timer"
                     ? "タイマー"
                     : session.source === "adjustment"
-                      ? "調整"
+                      ? session.overwrite
+                        ? "上書き"
+                        : "調整"
                       : "手入力"}
                 </Text>
               </VStack>
               <Spacer />
               <Text fontWeight="semibold" foregroundStyle={fg}>
                 {session.source === "adjustment"
-                  ? `調整 ${fmtSignedDuration(session.durationSec)}`
+                  ? session.overwrite
+                    ? `上書き ${fmtDuration(session.durationSec)}`
+                    : `調整 ${fmtSignedDuration(session.durationSec)}`
                   : fmtDuration(session.durationSec)}
               </Text>
               </HStack>
@@ -4057,9 +4064,10 @@ function ClearRecordSheet({
   )
 }
 
-// プレイ時間調整シート。目標の累計を入力すると、差分が調整セッション
-// として履歴に残る（削除で取り消し可能）。計測中は累計が動き続ける
-// ため調整不可。
+// プレイ時間調整シート。入力した時間で累計を上書きする基準点を
+// 履歴に残す（v0.12.23）。それ以前のセッションは累計計算から
+// 無視され、新しいセッションは上書き値に足されていく。削除で
+// 取り消し可能。計測中は累計が動き続けるため調整不可。
 function AdjustPlayTimeSheet({
   currentSec,
   isActive,
@@ -4068,7 +4076,7 @@ function AdjustPlayTimeSheet({
 }: {
   currentSec: number
   isActive: boolean
-  onSave: (diffSec: number) => void
+  onSave: (targetSec: number) => void
   onClose: () => void
 }) {
   const currentMinutes = Math.max(0, Math.round(currentSec / 60))
@@ -4086,7 +4094,6 @@ function AdjustPlayTimeSheet({
   const targetSec = valid
     ? Math.round((parsedHours * 60 + parsedMinutes) * 60)
     : 0
-  const diffSec = Math.round(targetSec - currentSec)
   return (
     <NavigationStack>
       <Form
@@ -4097,8 +4104,8 @@ function AdjustPlayTimeSheet({
           confirmationAction: (
             <Button
               title="保存"
-              disabled={!valid || diffSec === 0}
-              action={() => onSave(diffSec)}
+              disabled={!valid}
+              action={() => onSave(targetSec)}
             />
           ),
         }}
@@ -4108,7 +4115,7 @@ function AdjustPlayTimeSheet({
             <Text>
               {isActive
                 ? "計測中は調整できません。プレイを終了してから調整してください。"
-                : "差分は「調整」としてセッション履歴に残り、削除すれば取り消せます。フィードには表示されません。"}
+                : "入力した時間で累計を上書きします。それ以前のセッションは累計に数えられなくなり、新しいセッションは上書きした時間に足されていきます。「上書き」として履歴に残り、削除すれば取り消せます。フィードには表示されません。"}
             </Text>
           }
         >
@@ -4116,25 +4123,23 @@ function AdjustPlayTimeSheet({
             <Text>{fmtDuration(currentSec)}</Text>
           </LabeledContent>
           <TextField
-            title="目標の累計（時間）"
+            title="上書きする累計（時間）"
             value={hours}
             onChanged={setHours}
             prompt="例: 25"
             keyboardType="numberPad"
           />
           <TextField
-            title="目標の累計（分）"
+            title="上書きする累計（分）"
             value={minutes}
             onChanged={setMinutes}
             prompt="例: 30"
             keyboardType="numberPad"
           />
           {valid ? (
-            <LabeledContent title="調整分">
+            <LabeledContent title="上書き後の累計">
               <Text fontWeight="semibold">
-                {diffSec === 0
-                  ? "変更なし"
-                  : `調整 ${fmtSignedDuration(diffSec)}`}
+                {`上書き ${fmtDuration(targetSec)}`}
               </Text>
             </LabeledContent>
           ) : null}
@@ -4819,7 +4824,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.22</Text>
+            <Text>0.12.23</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

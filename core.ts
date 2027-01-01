@@ -51,12 +51,20 @@ export type Session = {
   gameId: string
   startedAt: number // epoch ms
   endedAt?: number
-  // Adjustment sessions (source "adjustment", v0.11.0) may be negative:
-  // they exist only to move the game's cumulative total to a target
-  // value (e.g. play time from before using PlayLog). Deleting one
-  // restores the previous total.
+  // Adjustment sessions (source "adjustment") are bookkeeping entries.
+  // Since v0.12.23 they are overwrite baselines (overwrite: true):
+  // durationSec is the cumulative total at that moment, everything
+  // recorded before is ignored, and later sessions add on top.
+  // Deleting the latest overwrite falls back to the previous one (or
+  // to the plain sum when none remain).
+  // Legacy adjustments (v0.11.0-v0.12.22, no overwrite flag) store a
+  // signed difference that is added to the total; they keep that
+  // meaning so existing data does not change value on upgrade. A
+  // legacy adjustment recorded before an overwrite baseline is
+  // ignored like any other earlier session.
   durationSec: number
   source: "timer" | "manual" | "adjustment"
+  overwrite?: boolean
 }
 
 export type Post = {
@@ -322,9 +330,16 @@ function sanitize(raw: any): PlayLogData {
       )
       .map((s: any) => {
         // Unknown sources fall back to "manual". Adjustment sessions
-        // keep their (possibly negative) duration as-is.
-        if (["timer", "manual", "adjustment"].includes(s.source)) return s
-        return { ...s, source: "manual" }
+        // keep their (possibly negative) duration as-is. The
+        // overwrite flag (v0.12.23) is only kept when exactly true on
+        // an adjustment, so legacy difference adjustments stay legacy.
+        const clean = ["timer", "manual", "adjustment"].includes(s.source)
+          ? { ...s }
+          : { ...s, source: "manual" }
+        if (clean.source !== "adjustment" || clean.overwrite !== true) {
+          delete clean.overwrite
+        }
+        return clean
       })
   }
   if (Array.isArray(raw.posts)) {
@@ -529,14 +544,62 @@ export function fmtDateTime(ts: number): string {
 
 // ---------- aggregation ----------
 
-export function gameTotalSec(data: PlayLogData, gameId: string): number {
-  let total = data.sessions
-    .filter((s) => s.gameId === gameId)
-    .reduce((a, s) => a + s.durationSec, 0)
-  if (data.active && data.active.gameId === gameId) {
-    total += activeElapsedSec(data.active, Date.now())
+// Overwrite adjustments (v0.12.23) act as reset baselines: the latest
+// one at or before `upto` sets the cumulative total to its
+// durationSec, sessions recorded before it are ignored, and sessions
+// recorded after it add on top. Legacy difference adjustments (no
+// overwrite flag) still add their signed duration, but only when
+// they fall after the baseline. With no baseline this is the plain
+// sum of all sessions, exactly as before v0.12.23.
+function cumulativeSec(
+  data: PlayLogData,
+  gameId: string,
+  upto: number
+): number {
+  let baseline: Session | null = null
+  for (const s of data.sessions) {
+    if (s.gameId !== gameId || s.source !== "adjustment" || !s.overwrite) {
+      continue
+    }
+    if (s.startedAt > upto) continue
+    if (!baseline || s.startedAt >= baseline.startedAt) baseline = s
+  }
+  let total = baseline ? baseline.durationSec : 0
+  for (const s of data.sessions) {
+    if (s.gameId !== gameId || s.startedAt > upto) continue
+    if (s.source === "adjustment" && s.overwrite) continue
+    if (baseline && s.startedAt <= baseline.startedAt) continue
+    total += s.durationSec
   }
   return total
+}
+
+export function gameTotalSec(data: PlayLogData, gameId: string): number {
+  let total = cumulativeSec(data, gameId, Number.POSITIVE_INFINITY)
+  if (data.active && data.active.gameId === gameId) {
+    // A timer started before the latest overwrite baseline belongs to
+    // the ignored past; normally impossible because adjusting is
+    // blocked while that game is being timed.
+    const baselineAt = latestOverwriteAt(data, gameId)
+    if (baselineAt == null || data.active.startedAt > baselineAt) {
+      total += activeElapsedSec(data.active, Date.now())
+    }
+  }
+  return total
+}
+
+function latestOverwriteAt(
+  data: PlayLogData,
+  gameId: string
+): number | null {
+  let at: number | null = null
+  for (const s of data.sessions) {
+    if (s.gameId !== gameId || s.source !== "adjustment" || !s.overwrite) {
+      continue
+    }
+    if (at == null || s.startedAt >= at) at = s.startedAt
+  }
+  return at
 }
 
 export function gameLastPlayedAt(
@@ -553,30 +616,74 @@ export function gameLastPlayedAt(
   return Math.max(...list.map((s) => s.startedAt))
 }
 
-// Cumulative play time up to the clear moment: normal sessions that
-// started at or before clearedAt, plus all adjustment sessions
-// (adjustments represent pre-PlayLog time, so they count even when
-// entered after the clear was recorded). A running timer counts only
-// the part before clearedAt.
+// Cumulative play time up to the clear moment, following the same
+// overwrite-baseline rules as gameTotalSec (v0.12.23): sessions
+// before the latest baseline at or before clearedAt are ignored and
+// the baseline value stands in for them. An overwrite entered after
+// the clear (e.g. backfilling an old clear) still counts: its value
+// is the total at entry time, so normal sessions between the clear
+// and that entry are subtracted back out. Legacy difference
+// adjustments count regardless of when they were entered, as before.
+// A running timer counts only the part before clearedAt.
 export function gameClearedTotalSec(
   data: PlayLogData,
   game: Game,
   now: number
 ): number {
   if (!game.clearedAt) return 0
-  let total = 0
-  for (const s of data.sessions) {
-    if (s.gameId !== game.id) continue
-    if (s.source === "adjustment" || s.startedAt <= game.clearedAt) {
-      total += s.durationSec
+  const clearedAt = game.clearedAt
+  let total = cumulativeSec(data, game.id, clearedAt)
+  // Legacy adjustments entered after the clear represent pre-PlayLog
+  // time, so they count too (unless an overwrite baseline at or
+  // before the clear already superseded them, which cumulativeSec
+  // handled by ignoring everything before the baseline).
+  const baselineAt = latestOverwriteAt(data, game.id)
+  const hasBaselineBeforeClear =
+    baselineAt != null &&
+    data.sessions.some(
+      (s) =>
+        s.gameId === game.id &&
+        s.source === "adjustment" &&
+        s.overwrite &&
+        s.startedAt <= clearedAt
+    )
+  if (!hasBaselineBeforeClear) {
+    for (const s of data.sessions) {
+      if (s.gameId !== game.id) continue
+      if (s.source === "adjustment" && !s.overwrite && s.startedAt > clearedAt) {
+        total += s.durationSec
+      }
+    }
+    // First overwrite after the clear: its value includes any play
+    // between the clear and the entry, so subtract that part. Only
+    // applies when there is no baseline at or before the clear;
+    // otherwise the baseline-based total above already stands.
+    let firstAfter: Session | null = null
+    for (const s of data.sessions) {
+      if (s.gameId !== game.id || s.source !== "adjustment" || !s.overwrite) {
+        continue
+      }
+      if (s.startedAt <= clearedAt) continue
+      if (!firstAfter || s.startedAt < firstAfter.startedAt) firstAfter = s
+    }
+    if (firstAfter) {
+      let between = 0
+      for (const s of data.sessions) {
+        if (s.gameId !== game.id || s.source === "adjustment") continue
+        if (s.startedAt > clearedAt && s.startedAt <= firstAfter.startedAt) {
+          between += s.durationSec
+        }
+      }
+      total = firstAfter.durationSec - between
     }
   }
   if (
     data.active &&
     data.active.gameId === game.id &&
-    data.active.startedAt <= game.clearedAt
+    data.active.startedAt <= clearedAt &&
+    (baselineAt == null || data.active.startedAt > baselineAt)
   ) {
-    total += activeElapsedSec(data.active, Math.min(now, game.clearedAt))
+    total += activeElapsedSec(data.active, Math.min(now, clearedAt))
   }
   return total
 }
@@ -624,9 +731,12 @@ export function sortGames(
 ): Game[] {
   const totalSec = new Map<string, number>()
   const lastPlayedAt = new Map<string, number>()
+  // Totals follow the overwrite-baseline cumulative (v0.12.23);
+  // "last played" ignores adjustments.
+  for (const g of games) {
+    totalSec.set(g.id, gameTotalSec(data, g.id))
+  }
   for (const s of data.sessions) {
-    // Totals include adjustments; "last played" does not.
-    totalSec.set(s.gameId, (totalSec.get(s.gameId) || 0) + s.durationSec)
     if (
       s.source !== "adjustment" &&
       s.startedAt > (lastPlayedAt.get(s.gameId) || 0)
@@ -635,12 +745,7 @@ export function sortGames(
     }
   }
   if (data.active) {
-    const id = data.active.gameId
-    totalSec.set(
-      id,
-      (totalSec.get(id) || 0) + activeElapsedSec(data.active, Date.now())
-    )
-    lastPlayedAt.set(id, Date.now())
+    lastPlayedAt.set(data.active.gameId, Date.now())
   }
   const byTitle = (a: Game, b: Game) =>
     a.title.localeCompare(b.title, "ja") ||
@@ -724,28 +829,29 @@ export function computeStats(
   now: number
 ): Stats {
   const { from, to } = periodRange(period, now)
-  // Adjustment sessions are bookkeeping entered on one day for time
-  // played long before. They count toward a game's cumulative total,
-  // so in the all-time ("all") period they are included in the total,
-  // ranking and platform share (v0.11.2). In week/month/year they are
-  // excluded entirely, and they never appear in the daily/monthly
-  // graph buckets, play days, session count, average or longest.
+  // Adjustment sessions are bookkeeping. In the all-time ("all")
+  // period the total, ranking and platform share use each game's
+  // cumulative total with overwrite baselines applied (v0.12.23), so
+  // sessions ignored by an overwrite never double-count. In
+  // week/month/year adjustments are excluded entirely, and they
+  // never appear in the daily/monthly graph buckets, play days,
+  // session count, average or longest.
   const sessions = data.sessions.filter(
     (s) =>
       s.source !== "adjustment" && s.startedAt >= from && s.startedAt <= to
   )
-  const adjustments =
-    period === "all"
-      ? data.sessions.filter(
-          (s) =>
-            s.source === "adjustment" &&
-            s.startedAt >= from &&
-            s.startedAt <= to
-        )
-      : []
   const playTotalSec = sessions.reduce((a, s) => a + s.durationSec, 0)
-  const totalSec =
-    playTotalSec + adjustments.reduce((a, s) => a + s.durationSec, 0)
+  // All-time per-game cumulative totals (baseline-aware). Games with
+  // no sessions at all contribute 0 and drop out of ranking/share.
+  const cumulativeByGame =
+    period === "all"
+      ? new Map(
+          data.games.map((g) => [g.id, cumulativeSec(data, g.id, to)])
+        )
+      : null
+  const totalSec = cumulativeByGame
+    ? Array.from(cumulativeByGame.values()).reduce((a, sec) => a + sec, 0)
+    : playTotalSec
   const days = new Set(
     sessions.map((s) => {
       const d = new Date(s.startedAt)
@@ -804,11 +910,24 @@ export function computeStats(
   const byGame = new Map<string, number>()
   const byPlatform = new Map<string, number>()
   const gameById = new Map(data.games.map((g) => [g.id, g]))
-  for (const s of [...sessions, ...adjustments]) {
-    byGame.set(s.gameId, (byGame.get(s.gameId) || 0) + s.durationSec)
-    const g = gameById.get(s.gameId)
-    if (g) {
-      byPlatform.set(g.platform, (byPlatform.get(g.platform) || 0) + s.durationSec)
+  if (cumulativeByGame) {
+    for (const [gameId, sec] of cumulativeByGame) {
+      byGame.set(gameId, sec)
+      const g = gameById.get(gameId)
+      if (g) {
+        byPlatform.set(g.platform, (byPlatform.get(g.platform) || 0) + sec)
+      }
+    }
+  } else {
+    for (const s of sessions) {
+      byGame.set(s.gameId, (byGame.get(s.gameId) || 0) + s.durationSec)
+      const g = gameById.get(s.gameId)
+      if (g) {
+        byPlatform.set(
+          g.platform,
+          (byPlatform.get(g.platform) || 0) + s.durationSec
+        )
+      }
     }
   }
   const ranking = Array.from(byGame.entries())
