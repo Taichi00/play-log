@@ -1031,6 +1031,9 @@ function CoverImage({
   // ゲーム詳細の大カバー用: ライト/ダークに関わらず白枠線固定
   whiteOutline?: boolean
 }) {
+  // FeedDividerと同じ理由でシステム外観を直接購読し、keyで作り直す
+  const systemScheme = useColorScheme()
+  const scheme = appearancePreference ?? systemScheme
   const path = coverPath(game)
   const placeholder = (
     <RoundedRectangle
@@ -1046,9 +1049,13 @@ function CoverImage({
   // ゲーム詳細の大カバーだけ白固定。角丸に沿わせる。
   const outline = (
     <RoundedRectangle
+      key={whiteOutline ? "white" : scheme}
       fill="clear"
       stroke={{
-        shapeStyle: coverOutlineColor(whiteOutline),
+        shapeStyle:
+          whiteOutline || scheme === "dark"
+            ? "rgba(255,255,255,0.2)"
+            : "rgba(0,0,0,0.2)",
         strokeStyle: { lineWidth: 1 },
       }}
       frame={{ width, height }}
@@ -1617,12 +1624,16 @@ function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
 // デフォルトインセットで左端まで伸びず、Scriptingにインセット制御APIも
 // 無いため、行内に自前で細線を描いて確実に幅いっぱいにする。
 function FeedDivider() {
+  // システム外観を直接購読する（モジュール変数だけだと、テーマ切替時に
+  // List行のネイティブビューが再描画されず色が古いまま残ることがあった）。
+  // 設定で強制テーマの場合はそちらを優先し、keyでビューを作り直させる。
+  const systemScheme = useColorScheme()
+  const scheme = appearancePreference ?? systemScheme
   return (
     <Rectangle
+      key={scheme}
       fill={
-        effectiveScheme === "dark"
-          ? "rgba(255,255,255,0.18)"
-          : "rgba(0,0,0,0.16)"
+        scheme === "dark" ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.16)"
       }
       frame={{ maxWidth: "infinity", height: 0.5 }}
     />
@@ -3991,6 +4002,7 @@ function CoverPickerSheet({
                           }
                         />
                         <RoundedRectangle
+                          key={effectiveScheme}
                           fill="clear"
                           stroke={{
                             shapeStyle: coverOutlineColor(),
@@ -4417,6 +4429,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
                     />
                   )}
                   <RoundedRectangle
+                    key={effectiveScheme}
                     fill="clear"
                     stroke={{
                       shapeStyle: coverOutlineColor(),
@@ -4910,7 +4923,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.30</Text>
+            <Text>0.12.31</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
