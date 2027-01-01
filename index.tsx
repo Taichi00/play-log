@@ -2692,21 +2692,46 @@ function GameGrid({
   const data = ctx.dataObs.value
   const savedColumns = gameGridColumnsOf(data)
   // Pinch zoom (Photos-app style, 3 levels: 2 / 3 / 4 columns).
-  // During the pinch a local preview column count follows the
-  // magnification in steps; onEnded commits it to settings so the
-  // level persists (and rides along in backups). simultaneousGesture
-  // keeps scrolling, cell taps and long-press menus working: a
-  // two-finger pinch is recognized alongside them.
+  // During the pinch the whole grid scales continuously with the
+  // fingers (scaleEffect anchored at the pinch start point), and
+  // crossing a threshold reflows to the next column count with a
+  // spring. The scale is divided by the cell-width ratio of the
+  // reflow, so the on-screen cell size stays continuous across the
+  // switch instead of jumping (no double magnification). On release
+  // the scale springs back to 1 and the level is committed to
+  // settings so it persists (and rides along in backups).
+  // simultaneousGesture keeps scrolling, cell taps and long-press
+  // menus working: a two-finger pinch is recognized alongside them.
+  // Scale/anchor live in observables read inside JSX: updating them
+  // re-renders only the grid element, not this component, so the
+  // gesture is not recreated (and magnification does not restart)
+  // on every pinch update.
   const [previewColumns, setPreviewColumns] = useState<number | null>(null)
+  const pinchScale = useObservable(1)
+  const pinchAnchor = useObservable<any>(null)
   const pinchStart = useRef<number | null>(null)
-  // If the bridge re-attaches the gesture when the preview re-renders,
-  // magnification can restart from 1 mid-pinch. Detect that jump and
-  // fold it into a factor so the effective magnification stays
-  // continuous instead of snapping the preview back.
+  // Preview column count mirrored in a ref: the gesture closure may
+  // outlive the render that created it, so it cannot trust the
+  // `columns` value it captured.
+  const pinchColumns = useRef<number | null>(null)
+  // If the bridge re-attaches the gesture when the preview re-renders
+  // (column switch), magnification can restart from 1 mid-pinch.
+  // Detect that jump and fold it into a factor so the effective
+  // magnification stays continuous instead of snapping back. A
+  // genuine per-event change is far smaller than 10%, so the jump
+  // threshold can be tight.
   const pinchFactor = useRef(1)
   const pinchLastRaw = useRef<number | null>(null)
   const pinchLastEffective = useRef<number | null>(null)
   const columns = previewColumns ?? savedColumns
+  // Cell width from the screen width: outer margins stay 16pt on
+  // both sides and column spacing stays 8pt at every zoom level.
+  const screenWidth =
+    typeof Device !== "undefined" && Device?.screen?.width
+      ? Device.screen.width
+      : 402
+  const cellWidthFor = (cols: number) =>
+    Math.floor((screenWidth - 16 * 2 - 8 * (cols - 1)) / cols)
   const columnsForMagnification = (magnification: number) => {
     const start = pinchStart.current ?? savedColumns
     // Pinch out (magnification > 1) zooms in: fewer, larger cells.
@@ -2724,14 +2749,38 @@ function GameGrid({
               : 0
     return Math.min(4, Math.max(2, start + delta))
   }
+  // Residual scale to apply on top of the `cols` layout so cells
+  // track the fingers: at the switch threshold the layout cell size
+  // jumps by the width ratio, and dividing it out keeps the visual
+  // size continuous. Clamped so pinching past the outermost level
+  // rubber-bands a little instead of scaling without bound.
+  const residualScale = (magnification: number, cols: number) => {
+    const start = pinchStart.current ?? savedColumns
+    const ratio = cellWidthFor(cols) / cellWidthFor(start)
+    return Math.min(1.3, Math.max(0.75, magnification / ratio))
+  }
   const pinchGesture = MagnifyGesture(0.02)
     .onChanged((v: any) => {
-      if (pinchStart.current == null) pinchStart.current = savedColumns
+      if (pinchStart.current == null) {
+        pinchStart.current = savedColumns
+        pinchColumns.current = savedColumns
+        // Anchor the scale at where the pinch started (unit point
+        // within the grid) so the content under the fingers stays
+        // put, like the Photos app. Kept for the whole pinch, and
+        // through the snap-back on release.
+        const a = v.startAnchor
+        if (a && isFinite(a.x) && isFinite(a.y)) {
+          pinchAnchor.setValue({
+            x: Math.min(1, Math.max(0, a.x)),
+            y: Math.min(1, Math.max(0, a.y)),
+          })
+        }
+      }
       const raw = v.magnification
       const lastRaw = pinchLastRaw.current
       if (lastRaw != null && raw > 0) {
         const ratio = raw / lastRaw
-        if (ratio < 0.8 || ratio > 1.25) {
+        if (ratio < 0.9 || ratio > 1.11) {
           pinchFactor.current *= lastRaw / raw
         }
       }
@@ -2739,36 +2788,46 @@ function GameGrid({
       const effective = raw * pinchFactor.current
       pinchLastEffective.current = effective
       const next = columnsForMagnification(effective)
-      if (next !== columns) {
-        withAnimation(Animation.smooth({ duration: 0.3 }), () => {
-          setPreviewColumns(next)
-        })
+      const scale = residualScale(effective, next)
+      if (next !== pinchColumns.current) {
+        pinchColumns.current = next
+        // Reflow + scale compensation in one spring: cells glide to
+        // their new positions while the scale counteracts the layout
+        // size jump, so the visual size does not pop.
+        withAnimation(
+          Animation.spring({ duration: 0.45, bounce: 0.18 }),
+          () => {
+            setPreviewColumns(next)
+            pinchScale.setValue(scale)
+          }
+        )
+      } else if (Math.abs(scale - pinchScale.value) > 0.001) {
+        // Direct finger tracking, no animation lag.
+        pinchScale.setValue(scale)
       }
     })
     .onEnded((v: any) => {
+      const start = pinchStart.current ?? savedColumns
       const next = columnsForMagnification(
         pinchLastEffective.current ?? v.magnification
       )
       pinchStart.current = null
+      pinchColumns.current = null
       pinchFactor.current = 1
       pinchLastRaw.current = null
       pinchLastEffective.current = null
-      if (next !== savedColumns) {
-        withAnimation(Animation.smooth({ duration: 0.3 }), () => {
+      // Snap to the nearest level: scale springs back to 1 around
+      // the same anchor while the committed column count takes over
+      // from the preview (same value, so no visual jump).
+      withAnimation(Animation.spring({ duration: 0.45, bounce: 0.18 }), () => {
+        pinchScale.setValue(1)
+        if (next !== start) {
           ctx.updateSettings({ gameGridColumns: next })
-        })
-      }
-      setPreviewColumns(null)
+        }
+        setPreviewColumns(null)
+      })
     })
-  // Cell width from the screen width: outer margins stay 16pt on
-  // both sides and column spacing stays 8pt at every zoom level.
-  const screenWidth =
-    typeof Device !== "undefined" && Device?.screen?.width
-      ? Device.screen.width
-      : 402
-  const cellWidth = Math.floor(
-    (screenWidth - 16 * 2 - 8 * (columns - 1)) / columns
-  )
+  const cellWidth = cellWidthFor(columns)
   const coverHeight = Math.round((cellWidth * 157) / 118)
   const titleFont = columns === 2 ? 15 : columns === 4 ? 12 : 13
   const titleHeight = columns === 2 ? 40 : columns === 4 ? 30 : 34
@@ -2777,6 +2836,11 @@ function GameGrid({
     <LazyVGrid
       spacing={14}
       simultaneousGesture={pinchGesture}
+      scaleEffect={{
+        x: pinchScale.value,
+        y: pinchScale.value,
+        anchor: pinchAnchor.value ?? "center",
+      }}
       columns={Array.from({ length: columns }, (_, i) => ({
         size: { type: "flexible" },
         spacing: i < columns - 1 ? 8 : undefined,
@@ -5361,7 +5425,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.7</Text>
+            <Text>0.13.8</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
