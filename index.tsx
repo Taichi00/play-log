@@ -5835,6 +5835,19 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const chartHasData = stats.daily.some((d) =>
     selectedGame ? (d.byGame[selectedGame.id] || 0) > 0 : d.sec > 0
   )
+  // 選択中ゲームに期間内の記録がなくても、テキストではなく
+  // 軸・ラベル・固定スケールを維持した空グラフを出す（v0.15.12）。
+  // marksが空だと軸自体が描かれない可能性があるため、
+  // 高さ0の透明markを1つ入れて軸だけ残す。
+  if (selectedGame && !chartMarks.length) {
+    chartMarks.push({
+      xStart: -barHalfWidth,
+      xEnd: barHalfWidth,
+      yStart: 0,
+      yEnd: 0,
+      foregroundStyle: "clear",
+    })
+  }
   const chartLastIndex = Math.max(1, stats.daily.length - 1)
   // 縦軸の上限は全ゲーム合計の最大値をきりのいい数に切り上げる。
   // ゲーム別表示に切り替えても同じ上限を使うのでスケールが
@@ -6090,7 +6103,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
             </Text>
           }
         >
-          {chartHasData ? (
+          {chartHasData || selectedGame ? (
             <VStack spacing={4} listRowSeparator="hidden">
               <Chart
                 frame={{ height: 180 }}
@@ -6129,9 +6142,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
             </VStack>
           ) : (
             <Text foregroundStyle="secondaryLabel">
-              {selectedGame
-                ? "この期間にこのゲームの記録はありません。"
-                : "この期間の記録はまだありません。"}
+              この期間の記録はまだありません。
             </Text>
           )}
         </Section>
@@ -6485,7 +6496,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.11</Text>
+            <Text>0.15.12</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
