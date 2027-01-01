@@ -299,8 +299,6 @@ type Ctx = {
   // 投稿できたらtrue（空文字・未計測時はfalseで何もしない）。
   addPost: (text: string) => boolean
   openPlaying: () => void
-  // ゲームタブへ切り替えて、そのゲームの詳細ビューを開く。
-  openGameDetail: (gameId: string) => void
   // 確認ダイアログ付きゲーム削除（詳細/長押しメニュー共通）。
   // タイマー計測中は理由を表示して削除しない。
   requestDeleteGame: (game: Game) => void
@@ -308,8 +306,7 @@ type Ctx = {
 
 function App() {
   const selection = useObservable<string>("feed")
-  // ゲームタブのナビゲーションpathはApp側で保持する。フィードの
-  // 「最近遊んだゲーム」行タップで、タブ切替＋詳細表示を一度に行うため。
+  // ゲームタブのナビゲーションpath（初期表示は「すべてのゲーム」）。
   const gamesPath = useObservable<string[]>(["all"])
   const [data, setData] = useState<PlayLogData>(emptyData())
   const dataObs = useObservable<PlayLogData>(emptyData())
@@ -784,15 +781,6 @@ function App() {
     openPlaying: () => {
       setPlayingOpenCount((count) => count + 1)
       setShowPlaying(true)
-    },
-    openGameDetail: (gameId) => {
-      // pathを組み直して詳細を最前面にする。既に別の詳細や絞り込みを
-      // 開いていても二重に積まず、戻る先は「すべてのゲーム」になる。
-      // フィード経由では遷移元カバーが画面に無いため、ズーム遷移を
-      // 無効化した詳細（game-nozoom）を開く。戻るジェスチャーで
-      // 遷移が破綻して落ちる問題への対策。
-      gamesPath.setValue(["all", `game-nozoom:${gameId}`])
-      selection.setValue("games")
     },
     requestDeleteGame: (game) => {
       void requestDeleteGame(game)
@@ -1487,16 +1475,20 @@ function timelineRowBackground(striped: boolean) {
   )
 }
 
-// セッション見出し行。タップでゲームタブの詳細へ移動、長押しでプレイ開始。
+// セッション見出し行。タップでフィードタブ内に詳細をズーム遷移表示、
+// 長押しでプレイ開始。遷移元idはエントリ単位（feed:<entry.key>）にして、
+// 同じゲームのセッションが複数あってもnamespace内で重複しないようにする。
 function TimelineSessionHeader({
   ctx,
   entry,
   striped,
+  namespace,
   onTap,
 }: {
   ctx: Ctx
   entry: TimelineEntry
   striped: boolean
+  namespace?: any
   onTap: () => void
 }) {
   // プラットフォームはPlatformBadgeで出すので、metaには含めない
@@ -1532,12 +1524,18 @@ function TimelineSessionHeader({
         horizontal: 20,
       }}
     >
-      <CoverImage
-        game={entry.game}
-        width={LIST_COVER.width}
-        height={LIST_COVER.height}
-        cornerRadius={LIST_COVER.cornerRadius}
-      />
+      <ZStack
+        matchedTransitionSource={
+          namespace ? { id: `feed:${entry.key}`, namespace } : undefined
+        }
+      >
+        <CoverImage
+          game={entry.game}
+          width={LIST_COVER.width}
+          height={LIST_COVER.height}
+          cornerRadius={LIST_COVER.cornerRadius}
+        />
+      </ZStack>
       <VStack alignment="leading" spacing={4}>
         <Text font={17} fontWeight="semibold" lineLimit={1}>
           {entry.game.title}
@@ -1599,11 +1597,13 @@ function TimelineClearRow({
   ctx,
   entry,
   striped,
+  namespace,
   onTap,
 }: {
   ctx: Ctx
   entry: TimelineEntry
   striped: boolean
+  namespace?: any
   onTap: () => void
 }) {
   return (
@@ -1623,7 +1623,12 @@ function TimelineClearRow({
         frame={{ maxWidth: "infinity", alignment: "leading" }}
         padding={{ top: 14, bottom: 12, horizontal: 20 }}
       >
-        <ZStack alignment="bottomTrailing">
+        <ZStack
+          alignment="bottomTrailing"
+          matchedTransitionSource={
+            namespace ? { id: `feed:${entry.key}`, namespace } : undefined
+          }
+        >
           <CoverImage
             game={entry.game}
             width={LIST_COVER.width}
@@ -1739,6 +1744,17 @@ async function confirmDelete(message: string): Promise<boolean> {
 
 function FeedTab({ ctx }: { ctx: Ctx }) {
   const data = ctx.dataObs.value
+  // フィードタブ内のナビゲーションpath。見出しタップで詳細をこのタブ内に
+  // pushし、カバーからのズーム遷移で表示する（タブ移動はしない）。
+  // ページ形式: "game:<entryKey>:<gameId>"（どちらもURLエンコード）。
+  // entryKeyを遷移元idに含めることで、同じゲームのセッションが複数
+  // あっても遷移元が一意になり、タップした見出しからズームする。
+  const path = useObservable<string[]>([])
+  const openDetail = (entry: TimelineEntry) =>
+    path.setValue([
+      ...path.value,
+      `game:${encodeURIComponent(entry.key)}:${encodeURIComponent(entry.game.id)}`,
+    ])
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
@@ -1773,12 +1789,32 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   }
 
   return (
-    <NavigationStack>
+    <NamespaceReader>
+      {(namespace: any) => (
+    <NavigationStack path={path}>
       <List
         listStyle="plain"
         navigationTitle="PlayLog"
         navigationBarTitleDisplayMode="inline"
         safeAreaInset={miniPlayerInset(!!data.active)}
+        navigationDestination={
+          <NavigationDestination>
+            {(page: string) => {
+              const rest = page.slice("game:".length)
+              const sep = rest.indexOf(":")
+              const entryKey = decodeURIComponent(rest.slice(0, sep))
+              const gameId = decodeURIComponent(rest.slice(sep + 1))
+              return (
+                <GameDetail
+                  ctx={ctx}
+                  gameId={gameId}
+                  namespace={namespace}
+                  transitionSourceID={`feed:${entryKey}`}
+                />
+              )
+            }}
+          </NavigationDestination>
+        }
         sheet={{
           isPresented: editingPost !== null,
           onChanged: (presented: boolean) => {
@@ -1834,7 +1870,8 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                       ctx={ctx}
                       entry={entry}
                       striped={striped}
-                      onTap={() => ctx.openGameDetail(entry.game.id)}
+                      namespace={namespace}
+                      onTap={() => openDetail(entry)}
                     />,
                   ]
                 }
@@ -1844,7 +1881,8 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                     ctx={ctx}
                     entry={entry}
                     striped={striped}
-                    onTap={() => ctx.openGameDetail(entry.game.id)}
+                    namespace={namespace}
+                    onTap={() => openDetail(entry)}
                   />,
                   ...entry.posts.map((post, i) => (
                     <TimelinePostRow
@@ -1875,6 +1913,8 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         )}
       </List>
     </NavigationStack>
+      )}
+    </NamespaceReader>
   )
 }
 
@@ -2191,9 +2231,8 @@ function GamesTab({
   path: { value: string[]; setValue: (next: string[]) => void }
 }) {
   // Path-based navigation (KaraokeRecorder style). The path observable
-  // lives in App (initial ["all"]) so the feed can jump straight to a
-  // game detail; the tab opens on the all-games list and going back
-  // reveals the entry list (すべてのゲーム / プラットフォーム / ...).
+  // lives in App (initial ["all"]); the tab opens on the all-games list
+  // and going back reveals the entry list (すべてのゲーム / ...).
   // With a bound path, pushes must go through path.setValue, so rows
   // use onTapGesture + push() instead of NavigationLink destinations.
   return (
@@ -2885,8 +2924,7 @@ function AllGamesPage({
 }
 
 // Games-tab root: entry list + path-based destination routing.
-// Pages: "all", "values:<kind>", "filtered:<kind>:<value>",
-// "game:<id>", "game-nozoom:<id>" (feed entry, no zoom transition).
+// Pages: "all", "values:<kind>", "filtered:<kind>:<value>", "game:<id>".
 // The add-game button lives on the all-games page
 // (the initial view), so the root needs no toolbar.
 function GamesRoot({
@@ -2944,16 +2982,6 @@ function GamesRoot({
                   />
                 )
               }
-              if (page.startsWith("game-nozoom:")) {
-                return (
-                  <GameDetail
-                    ctx={ctx}
-                    gameId={page.slice("game-nozoom:".length)}
-                    namespace={namespace}
-                    zoom={false}
-                  />
-                )
-              }
               return (
                 <GameDetail
                   ctx={ctx}
@@ -2991,13 +3019,14 @@ function GameDetail({
   ctx,
   gameId,
   namespace,
-  zoom = true,
+  transitionSourceID,
 }: {
   ctx: Ctx
   gameId: string
   namespace?: any
-  // フィード経由（遷移元カバーが画面に無い）ではズーム遷移を付けない
-  zoom?: boolean
+  // ズーム遷移元のid。ゲームタブではgameId、フィードではエントリ単位の
+  // "feed:<entry.key>"（同じゲームの見出しが複数あっても重複しない）。
+  transitionSourceID?: string
 }) {
   const data = useData(ctx)
   const game = data.games.find((g) => g.id === gameId)
@@ -3071,11 +3100,11 @@ function GameDetail({
   return (
     <ZStack
       navigationTransition={
-        namespace && zoom
+        namespace
           ? {
               type: "zoom",
               namespace,
-              sourceID: gameId,
+              sourceID: transitionSourceID ?? gameId,
             }
           : undefined
       }
@@ -4626,7 +4655,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.17</Text>
+            <Text>0.12.18</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
