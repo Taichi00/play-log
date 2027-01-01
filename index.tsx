@@ -1066,6 +1066,10 @@ function PlatformBadge({ platform }: { platform: string }) {
 // glassEffectの実描画はframeより広がるらしく、計算上のインセット
 // （グリッド6pt/リスト3pt）でもカバーからはみ出したため、バッジを
 // 一回り小さくし、インセットにも余裕を持たせてある（v0.12.3）。
+// offsetとglassEffectを同じ要素に付けると、glass背景はoffset1回分、
+// 子アイコンは2回分ずれて分離してしまう（v0.12.3実機スクショで確認。
+// アイコンがoffsetの約2倍の位置に出た）。そのためoffsetは外側の
+// 素のラッパーにだけ付け、glassEffect側には付けない（v0.12.4）。
 function TrophyBadge({
   size = 18,
   offset,
@@ -1074,19 +1078,20 @@ function TrophyBadge({
   offset?: { x: number; y: number }
 }) {
   return (
-    <ZStack
-      frame={{ width: size, height: size }}
-      offset={offset}
-      glassEffect={{
-        glass: UIGlass.regular().tint("#ffc107"),
-        shape: { type: "rect", cornerRadius: 999 },
-      }}
-    >
-      <Image
-        systemName="trophy.fill"
-        font={Math.round(size * 0.55)}
-        foregroundStyle="#5d4037"
-      />
+    <ZStack offset={offset}>
+      <ZStack
+        frame={{ width: size, height: size }}
+        glassEffect={{
+          glass: UIGlass.regular().tint("#ffc107"),
+          shape: { type: "rect", cornerRadius: 999 },
+        }}
+      >
+        <Image
+          systemName="trophy.fill"
+          font={Math.round(size * 0.55)}
+          foregroundStyle="#5d4037"
+        />
+      </ZStack>
     </ZStack>
   )
 }
@@ -4425,7 +4430,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.3</Text>
+            <Text>0.12.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
