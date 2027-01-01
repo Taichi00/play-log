@@ -2379,12 +2379,14 @@ function GameRow({
             height={LIST_COVER.height}
             cornerRadius={LIST_COVER.cornerRadius}
           />
-          {isCleared(game) ? <TrophyBadge /> : null}
         </ZStack>
         <VStack alignment="leading" spacing={4}>
-          <Text fontWeight="semibold" lineLimit={2}>
-            {game.title}
-          </Text>
+          <HStack alignment="center" spacing={6}>
+            {isCleared(game) ? <MedalImage height={20} /> : null}
+            <Text fontWeight="semibold" lineLimit={2}>
+              {game.title}
+            </Text>
+          </HStack>
           <HStack spacing={6}>
             <PlatformBadge platform={game.platform} />
             <Text font={12} foregroundStyle="secondaryLabel">
@@ -2449,7 +2451,7 @@ function GameGrid({
             >
               <ZStack alignment="bottomTrailing">
                 <CoverImage game={game} width={118} height={157} cornerRadius={10} />
-                {isCleared(game) ? <TrophyBadge size={36} inset={4} /> : null}
+                {isCleared(game) ? <TrophyBadge size={28} inset={4} /> : null}
               </ZStack>
               {data.active && data.active.gameId === game.id ? (
                 <ZStack padding={{ top: 6, trailing: 6 }}>
@@ -4575,7 +4577,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.11</Text>
+            <Text>0.12.12</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
