@@ -3516,7 +3516,12 @@ function GameDetail({
             shadow
             whiteOutline
           />
-          <Text font={22} fontWeight="bold" foregroundStyle={fg}>
+          <Text
+            font={22}
+            fontWeight="bold"
+            foregroundStyle={fg}
+            padding={{ top: 5 }}
+          >
             {game.title}
           </Text>
           <VStack spacing={6}>
@@ -5234,7 +5239,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.2</Text>
+            <Text>0.13.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
