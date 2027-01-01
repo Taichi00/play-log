@@ -120,10 +120,17 @@ const ACCENT = "#6C5CE7"
 // リスト行カバーの共通サイズ（ゲームタブ／フィードで統一）
 const LIST_COVER = { width: 44, height: 58, cornerRadius: 8 }
 
-// リスト末尾がミニプレイヤーに隠れないための下部余白
-function miniPlayerInset(active: boolean) {
+// リスト末尾が統合バー（プレイヤー＋投稿フォーム）に隠れないための下部余白。
+// バー通常高さ約110pt＋間隔16pt。投稿入力が複数行に伸びた分は
+// extraHeightで追従する（折り返し行数は数えられないため改行分のみ）。
+function playingBarInset(active: boolean, extraHeight = 0) {
   return active
-    ? { bottom: { spacing: 0, content: <Spacer frame={{ height: 84 }} /> } }
+    ? {
+        bottom: {
+          spacing: 0,
+          content: <Spacer frame={{ height: 126 + extraHeight }} />,
+        },
+      }
     : undefined
 }
 
@@ -287,6 +294,8 @@ type Ctx = {
   finishTimer: () => void
   discardTimer: () => void
   addPost: (text: string) => void
+  // 統合バーの投稿入力が複数行に伸びた分の高さ（リスト下部余白の追従用）
+  playingBarExtraHeight: number
   openPlaying: () => void
   // ゲームタブへ切り替えて、そのゲームの詳細ビューを開く。
   openGameDetail: (gameId: string) => void
@@ -308,6 +317,9 @@ function App() {
   // 開くたびに増やし、PlayingSheetをkeyで再マウントさせて
   // フェードインを毎回最初から実行させる。
   const [playingOpenCount, setPlayingOpenCount] = useState(0)
+  // 統合バーの投稿下書き。全タブ共通表示のためApp側で保持し、
+  // 行数に応じてリスト下部余白を追従させる。
+  const [postDraft, setPostDraft] = useState("")
   const dataRef = useRef<PlayLogData>(emptyData())
   const activityRef = useRef<any>(null)
   // Live Activity pause/resume button coordination (app_intents.tsx):
@@ -634,7 +646,7 @@ function App() {
     }
     update(next)
     void syncLiveActivity(next, true)
-    // 開始時はシートを開かず、ミニプレイヤー表示だけにする
+    // 開始時はシートを開かず、統合バー表示だけにする
   }
 
   function pauseTimer() {
@@ -685,6 +697,7 @@ function App() {
     update(next)
     void syncLiveActivity(next)
     setShowPlaying(false)
+    setPostDraft("")
   }
 
   function discardTimer() {
@@ -699,6 +712,7 @@ function App() {
     update(next)
     void syncLiveActivity(next)
     setShowPlaying(false)
+    setPostDraft("")
   }
 
   function addPost(text: string) {
@@ -768,6 +782,8 @@ function App() {
     finishTimer,
     discardTimer,
     addPost,
+    playingBarExtraHeight:
+      (Math.min(6, postDraft.split("\n").length) - 1) * 22,
     openPlaying: () => {
       setPlayingOpenCount((count) => count + 1)
       setShowPlaying(true)
@@ -847,7 +863,13 @@ function App() {
                   .combined(Transition.opacity())
                   .animation(Animation.smooth({ duration: 0.35 }))}
               >
-                <MiniPlayer ctx={ctx} game={activeGame} namespace={namespace} />
+                <PlayingBar
+                  ctx={ctx}
+                  game={activeGame}
+                  namespace={namespace}
+                  draft={postDraft}
+                  setDraft={setPostDraft}
+                />
               </Group>
             ) : null}
           </VStack>
@@ -857,69 +879,109 @@ function App() {
   )
 }
 
-// タブバーの上に浮くミニプレイヤー（計測中のみ表示）
-// ピル全体をズーム遷移の起点にして、プレイヤーシートへ形状変化させる
-function MiniPlayer({
+// タブバーの上に浮く統合バー（計測中のみ・全タブ共通表示）。
+// 上段は従来のミニプレイヤーの見た目のまま（カバー小サムネ・ゲーム名・
+// 機種/一時停止中・経過時間・一時停止/再開ボタン）、同じピルの下段に
+// 投稿フォーム（プレイ中ゲームに自動紐づけ）を足した形。
+// 上段タップでプレイヤーシート（終了・破棄）が開く。
+// バー全体をズーム遷移の起点にして、シートへ形状変化させる。
+function PlayingBar({
   ctx,
   game,
   namespace,
+  draft,
+  setDraft,
 }: {
   ctx: Ctx
   game: Game
   namespace?: any
+  draft: string
+  setDraft: (text: string) => void
 }) {
   const active = ctx.data.active
   if (!active) return null
   const paused = isPaused(active)
   return (
-    <HStack
-      spacing={12}
-      padding={{ horizontal: 14, vertical: 10 }}
+    <VStack
+      spacing={0}
       frame={{ maxWidth: "infinity" }}
       glassEffect={{
         glass: UIGlass.regular().interactive(),
         shape: { type: "rect", cornerRadius: 32 },
       }}
-      contentShape={{ type: "rect", cornerRadius: 32 }}
       matchedTransitionSource={
         namespace ? { id: "playing", namespace } : undefined
       }
-      onTapGesture={ctx.openPlaying}
     >
-      <CoverImage game={game} width={36} height={48} cornerRadius={6} />
-      <VStack
-        alignment="leading"
-        spacing={2}
-        frame={{ maxWidth: "infinity", alignment: "leading" }}
+      <HStack
+        spacing={12}
+        padding={{ horizontal: 14, top: 10, bottom: 6 }}
+        frame={{ maxWidth: "infinity" }}
+        contentShape={{ type: "rect", cornerRadius: 32 }}
+        onTapGesture={ctx.openPlaying}
       >
-        <Text fontWeight="bold" lineLimit={1} truncationMode="tail">
-          {game.title}
-        </Text>
-        <Text
-          font="footnote"
-          foregroundStyle={paused ? "systemOrange" : "secondaryLabel"}
-          lineLimit={1}
+        <CoverImage game={game} width={36} height={48} cornerRadius={6} />
+        <VStack
+          alignment="leading"
+          spacing={2}
+          frame={{ maxWidth: "infinity", alignment: "leading" }}
         >
-          {paused ? "一時停止中" : game.platform}
+          <Text fontWeight="bold" lineLimit={1} truncationMode="tail">
+            {game.title}
+          </Text>
+          <Text
+            font="footnote"
+            foregroundStyle={paused ? "systemOrange" : "secondaryLabel"}
+            lineLimit={1}
+          >
+            {paused ? "一時停止中" : game.platform}
+          </Text>
+        </VStack>
+        <Text
+          font={17}
+          fontWeight="semibold"
+          monospaced
+          foregroundStyle={paused ? "secondaryLabel" : undefined}
+        >
+          {fmtClock(activeElapsedSec(active, ctx.now))}
         </Text>
-      </VStack>
-      <Text
-        font={17}
-        fontWeight="semibold"
-        monospaced
-        foregroundStyle={paused ? "secondaryLabel" : undefined}
+        <Button
+          title=""
+          buttonStyle="borderless"
+          systemImage={paused ? "play.fill" : "pause.fill"}
+          font={26}
+          foregroundStyle="label"
+          action={paused ? ctx.resumeTimer : ctx.pauseTimer}
+        />
+      </HStack>
+      <HStack
+        alignment="bottom"
+        spacing={10}
+        padding={{ horizontal: 14, bottom: 10 }}
+        frame={{ maxWidth: "infinity" }}
       >
-        {fmtClock(activeElapsedSec(active, ctx.now))}
-      </Text>
-      <Button
-        title=""
-        buttonStyle="borderless"
-        systemImage={paused ? "play.fill" : "pause.fill"}
-        font={26}
-        foregroundStyle="label"
-        action={paused ? ctx.resumeTimer : ctx.pauseTimer}
-      />
-    </HStack>
+        {/* axis="vertical"で改行可能にし、最大6行まで上方向に伸びる。
+            送信は右の丸ボタンから。 */}
+        <TextField
+          title=""
+          value={draft}
+          onChanged={setDraft}
+          prompt="今思ったことをそのまま…"
+          font={17}
+          axis="vertical"
+          lineLimit={{ min: 1, max: 6 }}
+        />
+        <CircleIconButton
+          systemImage="arrow.up"
+          size={36}
+          disabled={!draft.trim()}
+          action={() => {
+            ctx.addPost(draft)
+            setDraft("")
+          }}
+        />
+      </HStack>
+    </VStack>
   )
 }
 
@@ -1389,11 +1451,6 @@ async function confirmDelete(message: string): Promise<boolean> {
 function FeedTab({ ctx }: { ctx: Ctx }) {
   const data = ctx.dataObs.value
   const [editingPost, setEditingPost] = useState<Post | null>(null)
-  const [draft, setDraft] = useState("")
-  const gameById = new Map(data.games.map((g) => [g.id, g]))
-  const activeGame = data.active
-    ? gameById.get(data.active.gameId)
-    : undefined
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
   const timeline = buildTimeline(data, ctx.now)
@@ -1429,7 +1486,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         listStyle="plain"
         navigationTitle="PlayLog"
         navigationBarTitleDisplayMode="inline"
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
         sheet={{
           isPresented: editingPost !== null,
           onChanged: (presented: boolean) => {
@@ -1455,107 +1512,6 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
           ),
         }}
       >
-        {/* ひとこと投稿フォーム（リスト上部の要素）。
-            プレイ中のゲームに自動で紐づく。 */}
-        <Section>
-          <VStack
-            spacing={0}
-            frame={{ maxWidth: "infinity", alignment: "leading" }}
-            listRowInsets={0}
-            listRowSeparator="hidden"
-          >
-          <HStack
-            alignment="bottom"
-            spacing={12}
-            frame={{ maxWidth: "infinity", alignment: "leading" }}
-            padding={{ top: 14, bottom: 16, horizontal: 20 }}
-          >
-            {activeGame ? (
-              <CoverImage
-                game={activeGame}
-                width={LIST_COVER.width}
-                height={LIST_COVER.height}
-                cornerRadius={LIST_COVER.cornerRadius}
-              />
-            ) : (
-              <ZStack frame={{ width: LIST_COVER.width, height: LIST_COVER.height }}>
-                <RoundedRectangle
-                  fill="systemGray5"
-                  frame={{
-                    width: LIST_COVER.width,
-                    height: LIST_COVER.height,
-                  }}
-                  cornerRadius={LIST_COVER.cornerRadius}
-                />
-                <Image
-                  systemName="gamecontroller.fill"
-                  font={18}
-                  foregroundStyle="secondaryLabel"
-                />
-              </ZStack>
-            )}
-            <VStack
-              alignment="leading"
-              spacing={5}
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
-            >
-              {data.active && activeGame ? (
-                <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
-                  <Text
-                    font={15}
-                    fontWeight="semibold"
-                    lineLimit={1}
-                    truncationMode="tail"
-                  >
-                    {activeGame.title}
-                  </Text>
-                  <PlatformBadge platform={activeGame.platform} />
-                  <Text
-                    font={13}
-                    lineLimit={1}
-                    foregroundStyle={
-                      isPaused(data.active)
-                        ? "systemOrange"
-                        : "secondaryLabel"
-                    }
-                  >
-                    {isPaused(data.active) ? "一時停止中" : "プレイ中"} ・{" "}
-                    {fmtClock(activeElapsedSec(data.active, ctx.now))}
-                  </Text>
-                  <Spacer />
-                </HStack>
-              ) : null}
-              {/* axis="vertical"で改行可能にし、行数に応じて伸びる。
-                  送信は右の丸ボタンから。 */}
-              <TextField
-                title=""
-                value={draft}
-                onChanged={setDraft}
-                prompt={
-                  data.active
-                    ? "今思ったことをそのまま…"
-                    : "プレイを開始すると投稿できます"
-                }
-                disabled={!data.active}
-                font={17}
-                axis="vertical"
-                lineLimit={{ min: 1, max: 6 }}
-              />
-            </VStack>
-            <CircleIconButton
-              systemImage="arrow.up"
-              size={36}
-              disabled={!data.active || !draft.trim()}
-              action={() => {
-                ctx.addPost(draft)
-                setDraft("")
-              }}
-            />
-          </HStack>
-          <FeedDivider />
-          </VStack>
-        </Section>
-
         {daySections.length ? (
           daySections.map((section) => (
             <Section key={section.key}>
@@ -1650,7 +1606,7 @@ function EditPostSheet({
   )
 }
 
-// ---------- playing detail sheet (40% bottom sheet from mini player) ----------
+// ---------- playing detail sheet (40% bottom sheet from playing bar) ----------
 
 // ズーム遷移中の一瞬のレイアウト崩れを隠すため、本体は遷移が落ち着いてから
 // フェードインさせる。遅延/フェード時間はここで調整する。
@@ -2270,7 +2226,7 @@ function FilterValuesPage({
     <List
       listStyle="plain"
       navigationTitle={FILTER_META[kind].title}
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
     >
       {values.length ? (
         values.map((entry) => (
@@ -2338,7 +2294,7 @@ function FilteredGamesPage({
     return (
       <ScrollView
         navigationTitle={label}
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
         searchable={gamesSearchable(query, setQuery)}
         toolbar={gamesToolbar(ctx)}
       >
@@ -2356,7 +2312,7 @@ function FilteredGamesPage({
     <List
       listStyle="plain"
       navigationTitle={label}
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
       searchable={gamesSearchable(query, setQuery)}
       toolbar={gamesToolbar(ctx)}
     >
@@ -2418,7 +2374,7 @@ function AllGamesPage({
     return (
       <ScrollView
         navigationTitle="すべてのゲーム"
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
         searchable={gamesSearchable(query, setQuery)}
         toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
         sheet={sheet}
@@ -2459,7 +2415,7 @@ function AllGamesPage({
     <List
       listStyle="plain"
       navigationTitle="すべてのゲーム"
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
       searchable={gamesSearchable(query, setQuery)}
       toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
       sheet={sheet}
@@ -2513,7 +2469,7 @@ function GamesRoot({
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
         navigationDestination={
           <NavigationDestination>
             {(page: string) => {
@@ -2680,7 +2636,7 @@ function GameDetail({
       navigationTitle={game.title}
       navigationBarTitleDisplayMode="inline"
       scrollContentBackground="hidden"
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      safeAreaInset={playingBarInset(!!data.active, ctx.playingBarExtraHeight)}
       toolbarColorScheme={
         theme
           ? {
@@ -3537,7 +3493,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
 
   return (
     <NavigationStack>
-      <List listStyle="plain" navigationTitle="統計" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
+      <List listStyle="plain" navigationTitle="統計" safeAreaInset={playingBarInset(!!ctx.data.active, ctx.playingBarExtraHeight)}>
         <Section>
           <Picker
             value={period}
@@ -3824,7 +3780,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
   return (
     <NavigationStack>
-      <List listStyle="plain" navigationTitle="設定" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
+      <List listStyle="plain" navigationTitle="設定" safeAreaInset={playingBarInset(!!ctx.data.active, ctx.playingBarExtraHeight)}>
         <Section
           header={<Text>IGDB連携</Text>}
           footer={
@@ -3924,7 +3880,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.9.6</Text>
+            <Text>0.10.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
