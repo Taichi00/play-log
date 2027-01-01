@@ -106,6 +106,7 @@ import {
   searchGames,
 } from "./igdb"
 import { PlayLiveActivity, PlayState } from "./live_activity"
+import { MEDAL_PNG_BASE64 } from "./medal"
 
 declare const FileManager: any
 declare const DocumentPicker: any
@@ -1193,40 +1194,52 @@ function PlatformBadge({ platform }: { platform: string }) {
   )
 }
 
-// クリア済みトロフィーバッジ（カバー右下に重ねる）
-// 機種バッジと同じUIGlass方式で、金色tintのglassEffectにする。
-// 配置にoffsetは使わない。offsetとglassEffectが絡むと描画位置が
-// 二重にずれることが実機で確認できたため（v0.12.2: アイコンだけ
-// offset2倍位置に分離、v0.12.4: 祖先ラッパーのoffsetでもバッジ全体が
-// 隣のセルへ移動）。代わりに、カバーを子に含む
+// クリア済みメダルバッジ（カバー右下に重ねる）
+// ユーザー提供の金メダルイラスト（透過PNG）を表示する。
+// GitHub snapshot pushがUTF-8テキスト専用のため、画像ファイルは
+// 同梱せず medal.ts にbase64テキストとして埋め込み、
+// UIImage.fromBase64String で復元して Image image prop で描画する
+// （公式ドキュメント ui_image/en.md の方式）。
+// 配置にoffsetは使わない（glassEffect絡みの二重ずれ対策として
+// v0.12.5で確立した方式を維持）。カバーを子に含む
 // ZStack alignment="bottomTrailing" で右下に寄せ、インセットは
-// ラッパーのpadding（trailing/bottom）で付ける。ZStackのサイズは
-// 最大の子（カバー）で決まるため、セルを押し広げない。
-// （v0.12.1で中央に出たのは、バッジだけの内側ZStackにframeを
-// 付けたためで、カバーを含むZStackのalignmentとは別問題。）
-function TrophyBadge({ size = 20, inset = 4 }: { size?: number; inset?: number }) {
+// ラッパーのpadding（trailing/bottom）で付ける。
+const MEDAL_IMAGE = (() => {
+  try {
+    return UIImage.fromBase64String(MEDAL_PNG_BASE64)
+  } catch {
+    return null
+  }
+})()
+
+// メダル画像（縦長 187:256）。height指定で幅は比率から決める。
+// 復元に失敗した環境では従来のトロフィーアイコンにフォールバック。
+function MedalImage({ height }: { height: number }) {
+  const width = Math.round((height * 187) / 256)
+  if (!MEDAL_IMAGE) {
+    return (
+      <Image
+        systemName="trophy.fill"
+        font={Math.round(height * 0.7)}
+        foregroundStyle="#e6a817"
+        frame={{ width, height }}
+      />
+    )
+  }
+  return (
+    <Image
+      image={MEDAL_IMAGE}
+      resizable
+      scaleToFit
+      frame={{ width, height }}
+    />
+  )
+}
+
+function TrophyBadge({ size = 28, inset = 3 }: { size?: number; inset?: number }) {
   return (
     <ZStack padding={{ trailing: inset, bottom: inset }}>
-      {/* 白い縁取り。カバーの色に埋もれないよう、バッジより
-          一回り大きい白丸を背面に敷く。 */}
-      <RoundedRectangle
-        fill="rgba(255,255,255,0.92)"
-        frame={{ width: size + 3, height: size + 3 }}
-        cornerRadius={999}
-      />
-      <ZStack
-        frame={{ width: size, height: size }}
-        glassEffect={{
-          glass: UIGlass.regular().tint("#ffab00"),
-          shape: { type: "rect", cornerRadius: 999 },
-        }}
-      >
-        <Image
-          systemName="trophy.fill"
-          font={Math.round(size * 0.6)}
-          foregroundStyle="#4e2600"
-        />
-      </ZStack>
+      <MedalImage height={size} />
     </ZStack>
   )
 }
@@ -1601,11 +1614,7 @@ function TimelineClearRow({
           <HStack spacing={6}>
             <PlatformBadge platform={entry.game.platform} />
             <HStack spacing={4}>
-              <Image
-                systemName="trophy.fill"
-                font={13}
-                foregroundStyle="#e6a817"
-              />
+              <MedalImage height={18} />
               <Text font={14} fontWeight="semibold" lineLimit={1}>
                 クリア！ {fmtTime(entry.startedAt)}
               </Text>
@@ -2440,7 +2449,7 @@ function GameGrid({
             >
               <ZStack alignment="bottomTrailing">
                 <CoverImage game={game} width={118} height={157} cornerRadius={10} />
-                {isCleared(game) ? <TrophyBadge size={26} inset={6} /> : null}
+                {isCleared(game) ? <TrophyBadge size={36} inset={4} /> : null}
               </ZStack>
               {data.active && data.active.gameId === game.id ? (
                 <ZStack padding={{ top: 6, trailing: 6 }}>
@@ -3251,11 +3260,7 @@ function GameDetail({
             ) : null}
             {isCleared(game) ? (
               <HStack spacing={5}>
-                <Image
-                  systemName="trophy.fill"
-                  font={13}
-                  foregroundStyle="#e6a817"
-                />
+                <MedalImage height={18} />
                 <Text font={14} fontWeight="semibold" foregroundStyle={fg}>
                   {game.clearedAt
                     ? `クリア済み（${fmtDate(game.clearedAt)}）・クリアまで${fmtDuration(
@@ -4226,11 +4231,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
             </VStack>
             <VStack spacing={2}>
               <HStack spacing={4}>
-                <Image
-                  systemName="trophy.fill"
-                  font={13}
-                  foregroundStyle="#e6a817"
-                />
+                <MedalImage height={18} />
                 <Text fontWeight="semibold">{stats.clearedCount}本</Text>
               </HStack>
               <Text font={12} foregroundStyle="secondaryLabel">
@@ -4574,7 +4575,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.10</Text>
+            <Text>0.12.11</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
