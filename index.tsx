@@ -2102,6 +2102,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
       <List
         listStyle="plain"
         navigationTitle="フィード"
+        navigationBarTitleDisplayMode="inline"
         safeAreaInset={miniPlayerInset(!!data.active)}
         navigationDestination={
           <NavigationDestination>
@@ -3326,6 +3327,7 @@ function FilterValuesPage({
     <List
       listStyle="plain"
       navigationTitle={FILTER_META[kind].title}
+      navigationBarTitleDisplayMode="inline"
       safeAreaInset={gamesBottomInset(!!data.active, false, true)}
     >
       {values.length ? (
@@ -3403,6 +3405,7 @@ function FilteredGamesPage({
     return (
       <ScrollView
         navigationTitle={title}
+        navigationBarTitleDisplayMode="inline"
         tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
         safeAreaInset={gamesBottomInset(
           !!data.active,
@@ -3432,6 +3435,7 @@ function FilteredGamesPage({
     <List
       listStyle="plain"
       navigationTitle={title}
+      navigationBarTitleDisplayMode="inline"
       tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
       safeAreaInset={gamesBottomInset(
         !!data.active,
@@ -3510,6 +3514,7 @@ function AllGamesPage({
     return (
       <ScrollView
         navigationTitle={title}
+        navigationBarTitleDisplayMode="inline"
         tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
         safeAreaInset={gamesBottomInset(
           !!data.active,
@@ -3561,6 +3566,7 @@ function AllGamesPage({
     <List
       listStyle="plain"
       navigationTitle={title}
+      navigationBarTitleDisplayMode="inline"
       tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
       safeAreaInset={gamesBottomInset(
         !!data.active,
@@ -3627,6 +3633,7 @@ function GamesRoot({
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
+        navigationBarTitleDisplayMode="inline"
         safeAreaInset={gamesBottomInset(!!data.active, false, true)}
         navigationDestination={
           <NavigationDestination>
@@ -3793,7 +3800,7 @@ function GameDetail({
   }, [coverKey])
   if (!game) {
     return (
-      <List navigationTitle="ゲーム">
+      <List navigationTitle="ゲーム" navigationBarTitleDisplayMode="inline">
         <Text foregroundStyle="secondaryLabel">このゲームは削除されました。</Text>
       </List>
     )
@@ -5929,6 +5936,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
       <List
         listStyle="plain"
         navigationTitle="統計"
+        navigationBarTitleDisplayMode="inline"
         safeAreaInset={{
           // 期間選択バーを上部に浮かせて常時表示する（v0.14.0）。
           // safeAreaInsetのtopに置くので、スクロールしても張り付き、
@@ -6383,7 +6391,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
   return (
     <NavigationStack preferredColorScheme={appearancePref()}>
-      <List listStyle="plain" navigationTitle="設定" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
+      <List listStyle="plain" navigationTitle="設定" navigationBarTitleDisplayMode="inline" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
         <Section header={<Text>表示</Text>}>
           <Picker
             value={ctx.data.settings?.appearance ?? "system"}
@@ -6498,7 +6506,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.16.2</Text>
+            <Text>0.16.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
