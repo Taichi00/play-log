@@ -705,19 +705,19 @@ export function computeStats(
   now: number
 ): Stats {
   const { from, to } = periodRange(period, now)
+  // Adjustment sessions are excluded from ALL statistics (v0.11.1):
+  // they only move a game's cumulative total (gameTotalSec, clear
+  // progress, playtime sort). They are bookkeeping entered on one day
+  // for time played long before, so they must not appear in the period
+  // total, daily/monthly graph, ranking, platform share, play days,
+  // session count, average or longest.
   const sessions = data.sessions.filter(
-    (s) => s.startedAt >= from && s.startedAt <= to
+    (s) =>
+      s.source !== "adjustment" && s.startedAt >= from && s.startedAt <= to
   )
-  // Adjustment sessions count toward totals / ranking / platform share
-  // (they are real cumulative play time), but not toward daily
-  // buckets, play days, session count, average or longest: they are
-  // bookkeeping entered on one day for time played long before, so
-  // they must not spike the graph or skew per-session stats.
-  const playSessions = sessions.filter((s) => s.source !== "adjustment")
   const totalSec = sessions.reduce((a, s) => a + s.durationSec, 0)
-  const playTotalSec = playSessions.reduce((a, s) => a + s.durationSec, 0)
   const days = new Set(
-    playSessions.map((s) => {
+    sessions.map((s) => {
       const d = new Date(s.startedAt)
       return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
     })
@@ -728,7 +728,7 @@ export function computeStats(
   const daily: { label: string; sec: number }[] = []
   const bucket = (key: (d: Date) => string, labels: { key: string; label: string }[]) => {
     const map = new Map<string, number>()
-    for (const s of playSessions) {
+    for (const s of sessions) {
       const k = key(new Date(s.startedAt))
       map.set(k, (map.get(k) || 0) + s.durationSec)
     }
@@ -797,12 +797,12 @@ export function computeStats(
   return {
     totalSec,
     playDays: days.size,
-    sessionCount: playSessions.length,
-    avgSessionSec: playSessions.length
-      ? playTotalSec / playSessions.length
+    sessionCount: sessions.length,
+    avgSessionSec: sessions.length
+      ? totalSec / sessions.length
       : 0,
-    longestSessionSec: playSessions.length
-      ? Math.max(...playSessions.map((s) => s.durationSec))
+    longestSessionSec: sessions.length
+      ? Math.max(...sessions.map((s) => s.durationSec))
       : 0,
     clearedCount: data.games.filter(
       (g) => g.clearedAt != null && g.clearedAt >= from && g.clearedAt <= to
