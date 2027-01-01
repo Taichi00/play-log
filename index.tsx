@@ -1721,11 +1721,10 @@ function PlayingSheet({
               />
             </ZStack>
           </HStack>
-          {/* 下部: 投稿フォーム。axis="vertical"で改行可能にし、
-              最大6行まで伸びる。送信は右の丸ボタンから。 */}
+          {/* 下部: 投稿フォーム。半透明背景で入力範囲を示す。
+              axis="vertical"で改行可能にし、最大6行まで伸びる。
+              送信は右下のglassピルボタンから。 */}
           <HStack
-            alignment="bottom"
-            spacing={10}
             frame={{ maxWidth: "infinity" }}
             padding={{ horizontal: 20, top: 8, bottom: 20 }}
             listRowInsets={0}
@@ -1733,24 +1732,46 @@ function PlayingSheet({
             opacity={contentOpacity}
             animation={fadeAnimation}
           >
-            <TextField
-              title=""
-              value={draft}
-              onChanged={setDraft}
-              prompt="今思ったことをそのまま…"
-              font={17}
-              axis="vertical"
-              lineLimit={{ min: 1, max: 6 }}
-            />
-            <CircleIconButton
-              systemImage="arrow.up"
-              size={36}
-              disabled={!draft.trim()}
-              action={() => {
-                ctx.addPost(draft)
-                setDraft("")
-              }}
-            />
+            <HStack
+              alignment="bottom"
+              spacing={10}
+              frame={{ maxWidth: "infinity" }}
+              padding={{ horizontal: 14, vertical: 12 }}
+              background="rgba(120,120,128,0.12)"
+              clipShape={{ type: "rect", cornerRadius: 20 }}
+            >
+              <TextField
+                title=""
+                value={draft}
+                onChanged={setDraft}
+                prompt="今思ったことをそのまま…"
+                font={17}
+                axis="vertical"
+                lineLimit={{ min: 1, max: 6 }}
+              />
+              <Text
+                font={15}
+                fontWeight="semibold"
+                foregroundStyle={draft.trim() ? "white" : "secondaryLabel"}
+                lineLimit={1}
+                padding={{ horizontal: 16, vertical: 8 }}
+                opacity={draft.trim() ? 1 : 0.55}
+                glassEffect={{
+                  glass: draft.trim()
+                    ? UIGlass.regular().interactive().tint(ACCENT)
+                    : UIGlass.regular().tint("rgba(120,120,128,0.35)"),
+                  shape: { type: "rect", cornerRadius: 999 },
+                }}
+                contentShape={{ type: "rect", cornerRadius: 999 }}
+                onTapGesture={() => {
+                  if (!draft.trim()) return
+                  ctx.addPost(draft)
+                  setDraft("")
+                }}
+              >
+                投稿
+              </Text>
+            </HStack>
           </HStack>
         </Section>
       </List>
@@ -3876,7 +3897,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.1</Text>
+            <Text>0.10.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
