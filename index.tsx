@@ -8,7 +8,7 @@
 // データは Documents/PlayLog/ に保存。認証情報はKeychainのみ。
 
 import {
-  BarStackChart,
+  BarGanttChart,
   Button,
   Chart,
   Form,
@@ -28,7 +28,6 @@ import {
   ProgressView,
   Rectangle,
   RoundedRectangle,
-  RuleLineForValueChart,
   Script,
   ScrollView,
   Section,
@@ -4915,20 +4914,18 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
     ? gameById.get(selectedGameId)
     : undefined
   // グラフはゲームごとに色分けしたスタックバー（v0.14.2）。
-  // バケット×ゲームのmarkをBarStackChartに出し、category（ゲームID）
-  // ごとの色はchartForegroundStyleScaleでランキングの色ドットと
-  // 同じ割り当て色に固定する。選択中はそのゲーム単色のバーになる。
-  // 記録のないバケットも値0のmarkを出して軸ラベルを残す。
-  const chartColorScale: Record<string, { color: string }> = {
-    __none: { color: "clear" },
-  }
-  for (const g of ctx.data.games) {
-    chartColorScale[g.id] = { color: gameColor(g) }
-  }
+  // BarStackChart＋chartForegroundStyleScaleでは実機でセグメント色が
+  // ランキングの色ドットと一致しなかったため（v0.14.4）、
+  // BarGanttChartのstart/endで自前スタックし、segmentごとに
+  // foregroundStyleで割り当て色を直接指定する。category経由の
+  // 自動配色を挟まないので、色ドットと確実に同じ色になる。
+  // 選択中はそのゲーム単色のバーになる。
+  // 記録のないバケットも高さ0のmarkを出して軸ラベルを残す。
   const chartMarks: {
     label: string
-    value: number
-    category: string
+    start: number
+    end: number
+    foregroundStyle: string
     cornerRadius: number
   }[] = []
   const hours = (sec: number) => Math.round((sec / 3600) * 10000) / 10000
@@ -4936,8 +4933,9 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
     if (selectedGame) {
       chartMarks.push({
         label: d.label,
-        value: hours(d.byGame[selectedGame.id] || 0),
-        category: selectedGame.id,
+        start: 0,
+        end: hours(d.byGame[selectedGame.id] || 0),
+        foregroundStyle: gameColor(selectedGame),
         cornerRadius: 4,
       })
       continue
@@ -4949,22 +4947,24 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
     if (!entries.length) {
       chartMarks.push({
         label: d.label,
-        value: 0,
-        category: "__none",
+        start: 0,
+        end: 0,
+        foregroundStyle: "clear",
         cornerRadius: 4,
       })
       continue
     }
+    let stackedSec = 0
     for (const [gameId, sec] of entries) {
-      if (!chartColorScale[gameId]) {
-        chartColorScale[gameId] = { color: ACCENT }
-      }
+      const game = gameById.get(gameId)
       chartMarks.push({
         label: d.label,
-        value: hours(sec),
-        category: gameId,
+        start: hours(stackedSec),
+        end: hours(stackedSec + sec),
+        foregroundStyle: game ? gameColor(game) : ACCENT,
         cornerRadius: 2,
       })
+      stackedSec += sec
     }
   }
   const chartHasData = stats.daily.some((d) =>
@@ -4981,11 +4981,6 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const totalGames = clearRateTargets.length
   const clearedGames = clearRateTargets.filter((g) => isCleared(g)).length
   const clearRatio = totalGames > 0 ? clearedGames / totalGames : 0
-  // 日時不明クリアは推移グラフに置けないので、現在値との差を
-  // 破線で示すために数えておく（v0.14.2）。
-  const unknownClearedGames = clearRateTargets.filter(
-    (g) => isCleared(g) && g.clearedAt == null
-  ).length
   const screenWidth =
     typeof Device !== "undefined" && Device?.screen?.width
       ? Device.screen.width
@@ -5143,9 +5138,10 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                   : "ゲームを登録するとクリア率が表示されます。"}
             </Text>
           </VStack>
-          {/* クリア率の推移（v0.14.2）。期間切替に追従し、クリア
-              日時が分かる記録だけを積み上げる。日時不明クリアが
-              ある場合は現在値を破線で示す。 */}
+          {/* クリア率の推移（v0.14.2）。期間切替に追従する。
+              日時不明クリアは期間開始時点ですでにクリア済みとして
+              初期値に含め（v0.14.4）、日時が分かる記録はその日付で
+              積み上がるので、線の終点がゲージの現在値と一致する。 */}
           {totalGames > 0 ? (
             <VStack
               alignment="leading"
@@ -5179,17 +5175,6 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                       : {}),
                   }))}
                 />
-                {unknownClearedGames > 0 ? (
-                  <RuleLineForValueChart
-                    marks={[
-                      {
-                        value: clearRatio,
-                        foregroundStyle: "secondaryLabel",
-                        lineStyle: { lineWidth: 1, dash: [4, 4] },
-                      },
-                    ]}
-                  />
-                ) : null}
               </Chart>
             </VStack>
           ) : null}
@@ -5207,12 +5192,8 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
           }
         >
           {chartHasData ? (
-            <Chart
-              frame={{ height: 180 }}
-              chartLegend="hidden"
-              chartForegroundStyleScale={chartColorScale}
-            >
-              <BarStackChart marks={chartMarks} />
+            <Chart frame={{ height: 180 }} chartLegend="hidden">
+              <BarGanttChart marks={chartMarks} />
             </Chart>
           ) : (
             <Text foregroundStyle="secondaryLabel">
@@ -5572,7 +5553,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.3</Text>
+            <Text>0.14.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

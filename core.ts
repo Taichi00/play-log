@@ -812,12 +812,13 @@ export type Stats = {
   daily: { label: string; sec: number; byGame: Record<string, number> }[]
   // Clear-rate trend aligned with the daily/monthly buckets above
   // (v0.14.2). The denominator is the current number of clear-rate
-  // target games (excludeFromClearRate games excluded); the
-  // numerator accumulates target games whose clearedAt is known
-  // and falls at or before each bucket's end. Date-unknown clears
-  // are not placed on the timeline, so the last point can sit
-  // below the current gauge value. Future buckets (later days of
-  // the month / later months of the year) are omitted.
+  // target games (excludeFromClearRate games excluded). The
+  // numerator starts from the date-unknown clears, treated as
+  // already cleared before the period begins (v0.14.4), and
+  // accumulates target games whose clearedAt is known and falls
+  // at or before each bucket's end, so the last point matches the
+  // current gauge value. Future buckets (later days of the month
+  // / later months of the year) are omitted.
   clearRateTrend: {
     label: string
     ratio: number
@@ -967,11 +968,18 @@ export function computeStats(
     .map((g) => g.clearedAt)
     .filter((t): t is number => t != null)
     .sort((a, b) => a - b)
+  // Date-unknown clears have no date to place, so they count as
+  // already cleared at the start of the period (v0.14.4). Without
+  // this the trend sat at 0% whenever most clears were undated.
+  const unknownCleared = clearRateTargets.filter(
+    (g) => isCleared(g) && g.clearedAt == null
+  ).length
   const clearRateTrend = bucketSpecs
     .filter((spec) => spec.startAt <= now)
     .map((spec) => {
       const end = Math.min(spec.endAt, now)
-      const cleared = datedClearAts.filter((t) => t <= end).length
+      const cleared =
+        unknownCleared + datedClearAts.filter((t) => t <= end).length
       const total = clearRateTargets.length
       return {
         label: spec.label,
