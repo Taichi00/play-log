@@ -4887,12 +4887,12 @@ function EditGameSheet({
           header={<Text>積みゲー</Text>}
           footer={
             <Text>
-              クリアの概念がないゲームは、統計タブの積みゲー本数の対象から外せます。クリア記録そのものは消えません。
+              オンにすると積みゲー本数に数えません。クリア記録そのものは消えません。
             </Text>
           }
         >
           <Toggle
-            title="積みゲーの対象から外す"
+            title="クリアの概念がない"
             value={excludeFromClearRate}
             onChanged={setExcludeFromClearRate}
           />
@@ -6412,7 +6412,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.5</Text>
+            <Text>0.15.6</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
