@@ -1266,7 +1266,8 @@ function PostRow({
   onSwipeDelete,
   fg,
   fg2,
-  divider,
+  separatorTint,
+  editTint,
 }: {
   post: Post
   onEdit: () => void
@@ -1275,7 +1276,10 @@ function PostRow({
   onSwipeDelete: () => void
   fg?: string
   fg2?: string
-  divider?: string
+  // リスト標準分割線の色（カバー色背景に合わせる）
+  separatorTint?: string
+  // 編集スワイプボタンの色（白か黒の半透明）
+  editTint?: string
 }) {
   const subMeta = [
     post.elapsedSec != null ? `開始から${fmtClock(post.elapsedSec)}` : null,
@@ -1289,7 +1293,8 @@ function PostRow({
       spacing={2}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       padding={{ vertical: 4 }}
-      listRowSeparator="hidden"
+      listRowSeparator="visible"
+      listRowSeparatorTint={separatorTint ?? "rgba(120,120,128,0.35)"}
       listRowBackground={<Rectangle fill="clear" />}
       leadingSwipeActions={{
         allowsFullSwipe: true,
@@ -1297,7 +1302,7 @@ function PostRow({
           <Button
             title="編集"
             systemImage="pencil"
-            tint={ACCENT}
+            tint={editTint ?? "rgba(120,120,128,0.35)"}
             action={onEdit}
           />,
         ],
@@ -1309,6 +1314,7 @@ function PostRow({
             title="削除"
             systemImage="trash"
             role="destructive"
+            tint="#FF3B30"
             action={onSwipeDelete}
           />,
         ],
@@ -1335,11 +1341,6 @@ function PostRow({
           {subMeta}
         </Text>
       ) : null}
-      <Rectangle
-        fill={divider ?? "rgba(120,120,128,0.35)"}
-        frame={{ maxWidth: "infinity", height: 0.5 }}
-        padding={{ top: 6 }}
-      />
     </VStack>
   )
 }
@@ -3122,11 +3123,17 @@ function GameDetail({
   const last = gameLastPlayedAt(data, gameId)
   const fg = theme?.fg
   const fg2 = theme?.fg2 ?? "secondaryLabel"
-  // カバー色背景でも見える分割線の色
-  const divider = theme
+  // リスト標準分割線の色（カバー色背景に合わせる）
+  const separatorTint = theme
     ? theme.dark
       ? "rgba(255,255,255,0.28)"
       : "rgba(0,0,0,0.16)"
+    : "rgba(120,120,128,0.35)"
+  // 編集スワイプボタンは背景に合わせて白か黒の半透明
+  const editTint = theme
+    ? theme.dark
+      ? "rgba(255,255,255,0.35)"
+      : "rgba(0,0,0,0.35)"
     : "rgba(120,120,128,0.35)"
   const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
   const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
@@ -3517,7 +3524,9 @@ function GameDetail({
             <VStack
               key={session.id}
               spacing={0}
-              listRowSeparator="hidden"
+              padding={{ vertical: 4 }}
+              listRowSeparator="visible"
+              listRowSeparatorTint={separatorTint}
               listRowBackground={<Rectangle fill="clear" />}
               leadingSwipeActions={
                 session.source !== "adjustment"
@@ -3527,7 +3536,7 @@ function GameDetail({
                         <Button
                           title="編集"
                           systemImage="pencil"
-                          tint={ACCENT}
+                          tint={editTint}
                           action={() => setEditingSession(session)}
                         />,
                       ],
@@ -3543,6 +3552,7 @@ function GameDetail({
                     }
                     systemImage="trash"
                     role="destructive"
+                    tint="#FF3B30"
                     action={() =>
                       ctx.update({
                         ...ctx.data,
@@ -3625,11 +3635,6 @@ function GameDetail({
                   : fmtDuration(session.durationSec)}
               </Text>
               </HStack>
-              <Rectangle
-                fill={divider}
-                frame={{ maxWidth: "infinity", height: 0.5 }}
-                padding={{ top: 8 }}
-              />
             </VStack>
           ))
         ) : (
@@ -3651,7 +3656,8 @@ function GameDetail({
               post={post}
               fg={fg}
               fg2={fg2}
-              divider={divider}
+              separatorTint={separatorTint}
+              editTint={editTint}
               onSwipeDelete={() =>
                 ctx.update({
                   ...ctx.data,
@@ -4742,7 +4748,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.19</Text>
+            <Text>0.12.20</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
