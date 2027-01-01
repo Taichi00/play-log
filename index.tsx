@@ -1730,7 +1730,8 @@ function PlayingSheet({
             </ZStack>
           </HStack>
           {/* 下部: 投稿フォーム。半透明背景で入力範囲を示す。
-              axis="vertical"で改行可能にし、最大6行まで伸びる。
+              入力欄自体を投稿ボタン行の直前まで広げ、箱のどこを
+              タップしても入力できるようにする(frame maxHeight infinity)。
               送信ボタンはフォーム下部の専用行に右寄せで置く。 */}
           <VStack
             frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
@@ -1754,14 +1755,30 @@ function PlayingSheet({
                   prompt="今思ったことをそのまま…"
                   font={17}
                   axis="vertical"
-                  lineLimit={{ min: 1, max: 6 }}
+                  // 行数上限は箱の高さが決めるので実質無制限にし、
+                  // frameで投稿ボタン行の直前まで広げる。長文は
+                  // その範囲内でスクロールする(axis="vertical")。
+                  lineLimit={{ min: 1, max: 100 }}
+                  frame={{
+                    maxWidth: "infinity",
+                    maxHeight: "infinity",
+                    alignment: "topLeading",
+                  }}
                   autofocus={true}
                 />
               ) : (
-                // フェード開始まで入力欄の高さだけ確保しておく
-                <Text font={17}> </Text>
+                // フェード開始まで入力欄と同じ範囲を確保しておく
+                <Text
+                  font={17}
+                  frame={{
+                    maxWidth: "infinity",
+                    maxHeight: "infinity",
+                    alignment: "topLeading",
+                  }}
+                >
+                  {" "}
+                </Text>
               )}
-              <Spacer />
               {/* 投稿ボタン専用行（右寄せ）。アイコン＋「投稿」、
                   文字サイズは入力欄に合わせて17pt。 */}
               <HStack frame={{ maxWidth: "infinity" }}>
@@ -3928,7 +3945,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.5</Text>
+            <Text>0.10.6</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
