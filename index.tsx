@@ -1214,8 +1214,23 @@ const MEDAL_IMAGE = (() => {
 
 // メダル画像（縦長 187:256）。height指定で幅は比率から決める。
 // 復元に失敗した環境では従来のトロフィーアイコンにフォールバック。
-function MedalImage({ height }: { height: number }) {
+// inline指定時はタイトル文字のベースラインに揃うよう
+// firstTextBaselineガイドを下端の少し上（リボン下部が
+// ベースラインより下に垂れる位置）に置く。Text内への画像
+// 埋め込みはScriptingのTextが文字列のみ対応のため不可で、
+// HStack alignment="firstTextBaseline" と組み合わせて
+// インライン表示らしく見せる（v0.12.15）。
+function MedalImage({
+  height,
+  inline = false,
+}: {
+  height: number
+  inline?: boolean
+}) {
   const width = Math.round((height * 187) / 256)
+  const alignmentGuide = inline
+    ? { alignment: "firstTextBaseline" as const, value: height - 3 }
+    : undefined
   if (!MEDAL_IMAGE) {
     return (
       <Image
@@ -1223,6 +1238,7 @@ function MedalImage({ height }: { height: number }) {
         font={Math.round(height * 0.7)}
         foregroundStyle="#e6a817"
         frame={{ width, height }}
+        alignmentGuide={alignmentGuide}
       />
     )
   }
@@ -1232,6 +1248,7 @@ function MedalImage({ height }: { height: number }) {
       resizable
       scaleToFit
       frame={{ width, height }}
+      alignmentGuide={alignmentGuide}
     />
   )
 }
@@ -2383,8 +2400,8 @@ function GameRow({
           />
         </ZStack>
         <VStack alignment="leading" spacing={4}>
-          <HStack alignment="center" spacing={6}>
-            {isCleared(game) ? <MedalImage height={20} /> : null}
+          <HStack alignment="firstTextBaseline" spacing={5}>
+            {isCleared(game) ? <MedalImage height={19} inline /> : null}
             <Text fontWeight="semibold" lineLimit={2}>
               {game.title}
             </Text>
@@ -4587,7 +4604,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.14</Text>
+            <Text>0.12.15</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
