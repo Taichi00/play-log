@@ -76,6 +76,21 @@ export type Session = {
   source: "timer" | "manual" | "adjustment"
 }
 
+// Dormant (休眠) toggle history (v0.15.0). Kept as its own event
+// list instead of a Session source so play-time aggregation, the
+// feed and last-played logic never have to filter bookkeeping
+// entries out. `dormant: true` = 休眠開始, `false` = 休眠解除.
+// Whether a game is dormant at a moment is decided by the latest
+// event at or before that moment, so editing an event's date or
+// deleting it (undo) simply re-derives the state. Dormant games
+// are excluded from the backlog (積みゲー) count in statistics.
+export type DormantEvent = {
+  id: string
+  gameId: string
+  at: number // epoch ms
+  dormant: boolean
+}
+
 export type Post = {
   id: string
   gameId: string
@@ -109,6 +124,7 @@ export type PlayLogSettings = {
 export type PlayLogData = {
   games: Game[]
   sessions: Session[]
+  dormantEvents: DormantEvent[]
   posts: Post[]
   active: ActiveTimer | null
   settings?: PlayLogSettings
@@ -343,8 +359,54 @@ export function isCleared(game: Game): boolean {
   return game.cleared === true || game.clearedAt != null
 }
 
+// Dormant state at a moment: the latest event at or before `at`
+// wins. Events sharing the same timestamp resolve in array order
+// (later entry wins), matching how toggles append. No event yet
+// means not dormant. Future-dated events do not apply early.
+export function isDormantAt(
+  events: DormantEvent[],
+  gameId: string,
+  at: number
+): boolean {
+  let bestAt = Number.NEGATIVE_INFINITY
+  let dormant = false
+  for (const e of events) {
+    // Defensive: sanitize already drops malformed events, but a
+    // hand-edited file must not turn a truthy non-boolean into
+    // a dormant state.
+    if (
+      e.gameId !== gameId ||
+      typeof e.at !== "number" ||
+      !Number.isFinite(e.at) ||
+      typeof e.dormant !== "boolean" ||
+      e.at > at
+    ) {
+      continue
+    }
+    if (e.at >= bestAt) {
+      bestAt = e.at
+      dormant = e.dormant
+    }
+  }
+  return dormant
+}
+
+export function isDormant(
+  data: PlayLogData,
+  gameId: string,
+  now: number = Date.now()
+): boolean {
+  return isDormantAt(data.dormantEvents ?? [], gameId, now)
+}
+
 export function emptyData(): PlayLogData {
-  return { games: [], sessions: [], posts: [], active: null }
+  return {
+    games: [],
+    sessions: [],
+    dormantEvents: [],
+    posts: [],
+    active: null,
+  }
 }
 
 function sanitize(raw: any): PlayLogData {
@@ -450,6 +512,31 @@ function sanitize(raw: any): PlayLogData {
         delete clean.overwrite
         return clean
       })
+  }
+  if (Array.isArray(raw.dormantEvents)) {
+    // Only well-formed events survive: string ids, a positive
+    // finite timestamp and a real boolean. Anything else is
+    // dropped, which just means that toggle never happened.
+    // Pre-v0.15.0 data has no dormantEvents at all and loads as [].
+    data.dormantEvents = raw.dormantEvents
+      .filter(
+        (e: any) =>
+          e &&
+          typeof e.id === "string" &&
+          e.id &&
+          typeof e.gameId === "string" &&
+          e.gameId &&
+          typeof e.at === "number" &&
+          Number.isFinite(e.at) &&
+          e.at > 0 &&
+          typeof e.dormant === "boolean"
+      )
+      .map((e: any) => ({
+        id: e.id,
+        gameId: e.gameId,
+        at: e.at,
+        dormant: e.dormant,
+      }))
   }
   if (Array.isArray(raw.posts)) {
     data.posts = raw.posts.filter(
@@ -923,6 +1010,20 @@ export type Stats = {
     cleared: number
     total: number
   }[]
+  // Backlog (積みゲー) count right now (v0.15.0): games that are
+  // not cleared, not dormant and not excluded from the clear
+  // rate. Independent of the selected period, like the gauge.
+  backlogCount: number
+  // Uncleared, non-excluded games currently dormant, i.e. the
+  // ones the backlog count leaves out because of 休眠.
+  dormantCount: number
+  // Backlog count over the same buckets as clearRateTrend.
+  // A game joins on its registration date, leaves on its clear
+  // date or 休眠開始, and rejoins on 休眠解除. Date-unknown clears
+  // count as cleared from the start (never in the backlog), and
+  // excludeFromClearRate games never count. Future buckets are
+  // omitted, and the last point equals backlogCount.
+  backlogTrend: { label: string; count: number }[]
   ranking: { game: Game; sec: number }[]
   platforms: { platform: string; sec: number; ratio: number }[]
 }
@@ -1087,6 +1188,39 @@ export function computeStats(
       }
     })
 
+  // Backlog (積みゲー) count and trend (v0.15.0, see Stats type).
+  // Evaluated as a state at each moment rather than by applying
+  // +1/-1 deltas, so backdated edits, undo (event deletion) and
+  // odd orderings (cleared before registration, dormant before
+  // registration) all land on the same answer as the live count.
+  const dormantEvents = data.dormantEvents ?? []
+  const backlogAt = (t: number): number => {
+    let count = 0
+    for (const g of clearRateTargets) {
+      const createdAt =
+        typeof g.createdAt === "number" && Number.isFinite(g.createdAt)
+          ? g.createdAt
+          : 0
+      if (createdAt > t) continue
+      // Cleared as of t: dated clears leave on their date,
+      // date-unknown clears were never in the backlog.
+      if (g.clearedAt != null ? g.clearedAt <= t : isCleared(g)) continue
+      if (isDormantAt(dormantEvents, g.id, t)) continue
+      count++
+    }
+    return count
+  }
+  const backlogCount = backlogAt(now)
+  const dormantCount = clearRateTargets.filter(
+    (g) => !isCleared(g) && isDormantAt(dormantEvents, g.id, now)
+  ).length
+  const backlogTrend = bucketSpecs
+    .filter((spec) => spec.startAt <= now)
+    .map((spec) => ({
+      label: spec.label,
+      count: backlogAt(Math.min(spec.endAt, now)),
+    }))
+
   const byGame = new Map<string, number>()
   const byPlatform = new Map<string, number>()
   const gameById = new Map(data.games.map((g) => [g.id, g]))
@@ -1140,6 +1274,9 @@ export function computeStats(
     ).length,
     daily,
     clearRateTrend,
+    backlogCount,
+    dormantCount,
+    backlogTrend,
     ranking,
     platforms,
   }
@@ -1153,6 +1290,9 @@ export type Backup = {
   exportedAt: number
   games: Game[]
   sessions: Session[]
+  // Optional so pre-v0.15.0 backups still parse; sanitize
+  // defaults a missing list to [].
+  dormantEvents?: DormantEvent[]
   posts: Post[]
   settings?: PlayLogSettings
 }
@@ -1165,6 +1305,7 @@ export function makeBackup(data: PlayLogData): Backup {
     exportedAt: Date.now(),
     games: data.games,
     sessions: data.sessions,
+    dormantEvents: data.dormantEvents ?? [],
     posts: data.posts,
     settings: data.settings,
   }

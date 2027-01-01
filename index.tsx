@@ -8,6 +8,7 @@
 // データは Documents/PlayLog/ に保存。認証情報はKeychainのみ。
 
 import {
+  AreaChart,
   BarGanttChart,
   Button,
   Chart,
@@ -52,6 +53,7 @@ import {
 } from "scripting"
 import {
   ActiveTimer,
+  DormantEvent,
   Game,
   GameSort,
   PLATFORM_PRESETS,
@@ -81,6 +83,7 @@ import {
   gameTotalSec,
   genreLabel,
   isCleared,
+  isDormant,
   isPaused,
   loadData,
   makeBackup,
@@ -160,6 +163,20 @@ function miniPlayerInset(active: boolean) {
         bottom: {
           spacing: 0,
           content: <Spacer frame={{ height: 84 }} />,
+        },
+      }
+    : undefined
+}
+
+// ゲームタブは下ToolBar（追加ボタン／選択モードのアクション）が
+// ある分、ミニプレイヤーが上に浮くので末尾スペーサーも高くする。
+// 選択モード中はミニプレイヤー自体を隠すためスペーサー不要。
+function gamesBottomInset(active: boolean, selecting = false) {
+  return active && !selecting
+    ? {
+        bottom: {
+          spacing: 0,
+          content: <Spacer frame={{ height: 136 }} />,
         },
       }
     : undefined
@@ -365,6 +382,9 @@ type Ctx = {
   // 確認ダイアログ付きゲーム削除（詳細/長押しメニュー共通）。
   // タイマー計測中は理由を表示して削除しない。
   requestDeleteGame: (game: Game) => void
+  // ゲーム一覧の選択モード中はミニプレイヤーを隠すための通知
+  // （下ToolBarのアクションと重ならないように、v0.15.0）。
+  setSelecting: (selecting: boolean) => void
 }
 
 function App() {
@@ -382,6 +402,9 @@ function App() {
   // プレイヤーシートの投稿下書き。シートを閉じても残るよう
   // App側で保持し、終了・破棄時にクリアする。
   const [postDraft, setPostDraft] = useState("")
+  // ゲーム一覧の選択モード（v0.15.0）。選択中はミニプレイヤーを
+  // 隠して下ToolBarのアクションと重ならないようにする。
+  const [selectingGames, setSelectingGames] = useState(false)
   const dataRef = useRef<PlayLogData>(emptyData())
   const activityRef = useRef<any>(null)
   // Live Activity pause/resume button coordination (app_intents.tsx):
@@ -832,6 +855,9 @@ function App() {
       ...current,
       games: current.games.filter((g) => g.id !== game.id),
       sessions: current.sessions.filter((s) => s.gameId !== game.id),
+      dormantEvents: (current.dormantEvents ?? []).filter(
+        (e) => e.gameId !== game.id
+      ),
       posts: current.posts.filter((p) => p.gameId !== game.id),
     })
   }
@@ -866,6 +892,7 @@ function App() {
     requestDeleteGame: (game) => {
       void requestDeleteGame(game)
     },
+    setSelecting: setSelectingGames,
   }
 
   if (!loaded) {
@@ -930,15 +957,21 @@ function App() {
             </TabView>
           </Group>
           <VStack
-            padding={{ bottom: 60, horizontal: 12 }}
+            // ゲームタブは下ToolBar（追加ボタン）がある分だけ
+            // ミニプレイヤーを上げて重ならないようにする（v0.15.0）。
+            // selection.valueはJSX内で読むことでタブ切替に追従する。
+            padding={{
+              bottom: selection.value === "games" ? 112 : 60,
+              horizontal: 12,
+            }}
             animation={{
               animation: Animation.smooth({ duration: 0.35 }),
               value: data.active
-                ? `${data.active.id}-${isPaused(data.active)}`
+                ? `${data.active.id}-${isPaused(data.active)}-${selectingGames}`
                 : "",
             }}
           >
-            {data.active && activeGame ? (
+            {data.active && activeGame && !selectingGames ? (
               <Group
                 transition={Transition.move("bottom")
                   .combined(Transition.opacity())
@@ -2554,54 +2587,266 @@ function toggleGameViewMode(ctx: Ctx) {
   })
 }
 
-// Sort menu + list/grid toggle (+ add button on the main games page).
-// Same shape as KaraokeRecorder's library toolbar.
-function gamesToolbar(ctx: Ctx, onAdd?: () => void) {
+// ---------- game selection mode (v0.15.0) ----------
+
+// ゲーム一覧（すべてのゲーム／絞り込み一覧）の複数選択モード。
+// ページごとに状態を持ち、選択中はAppへ通知してミニプレイヤーを
+// 隠す。ページが消えたら（戻る等）通知も必ず戻す。
+function useGameSelection(ctx: Ctx) {
+  const [selecting, setSelectingState] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  useEffect(() => {
+    return () => ctx.setSelecting(false)
+    // ctx.setSelectingはAppのsetStateそのもので安定している
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const start = () => {
+    setSelected([])
+    setSelectingState(true)
+    ctx.setSelecting(true)
+  }
+  const exit = () => {
+    setSelectingState(false)
+    setSelected([])
+    ctx.setSelecting(false)
+  }
+  const toggle = (gameId: string) => {
+    setSelected((prev) =>
+      prev.includes(gameId)
+        ? prev.filter((id) => id !== gameId)
+        : [...prev, gameId]
+    )
+  }
+  const selectAll = (gameIds: string[]) => {
+    setSelected((prev) => Array.from(new Set([...prev, ...gameIds])))
+  }
+  const deselectAll = (gameIds: string[]) => {
+    const drop = new Set(gameIds)
+    setSelected((prev) => prev.filter((id) => !drop.has(id)))
+  }
+  return { selecting, selected, start, exit, toggle, selectAll, deselectAll }
+}
+
+type GameSelection = ReturnType<typeof useGameSelection>
+
+// 選択したゲームをまとめて休眠開始／解除する。すでにその状態の
+// ゲームにはイベントを積まない（履歴が無駄に増えないように）。
+// 切り替え日時は全件同じ時刻で記録する。
+function bulkSetDormant(ctx: Ctx, gameIds: string[], dormant: boolean) {
+  const data = ctx.data
+  const now = Date.now()
+  const events: DormantEvent[] = gameIds
+    .filter(
+      (id) =>
+        data.games.some((g) => g.id === id) &&
+        isDormant(data, id, now) !== dormant
+    )
+    .map((id) => ({ id: uid(), gameId: id, at: now, dormant }))
+  if (!events.length) return
+  ctx.update({
+    ...data,
+    dormantEvents: [...events, ...(data.dormantEvents ?? [])],
+  })
+}
+
+// 選択したゲームをまとめて削除する（確認あり）。計測中のゲームは
+// 単体削除と同じく消せないので、対象から外してその旨を伝える。
+// 削除したらtrue（選択モードを終了してよい）。
+async function bulkDeleteGames(
+  ctx: Ctx,
+  gameIds: string[]
+): Promise<boolean> {
+  const data = ctx.data
+  const targets = data.games.filter((g) => gameIds.includes(g.id))
+  const activeId = data.active?.gameId
+  const deletable = targets.filter((g) => g.id !== activeId)
+  if (!deletable.length) {
+    await Dialog.alert({
+      title: "削除できません",
+      message:
+        "選択したゲームは計測中です。終了または破棄してから削除してください。",
+    }).catch(() => {})
+    return false
+  }
+  const activeNote =
+    deletable.length < targets.length
+      ? "計測中の1本は削除されずに残ります。"
+      : ""
+  if (
+    !(await confirmDelete(
+      `選択した${deletable.length}本のゲームと、そのセッション・投稿をすべて削除します。${activeNote}`
+    ))
+  ) {
+    return false
+  }
+  // 確認ダイアログ表示中の変化に備えて最新データで引き直す
+  const current = ctx.data
+  const currentActiveId = current.active?.gameId
+  const deleteIds = new Set(
+    deletable.map((g) => g.id).filter((id) => id !== currentActiveId)
+  )
+  if (!deleteIds.size) return false
+  ctx.update({
+    ...current,
+    games: current.games.filter((g) => !deleteIds.has(g.id)),
+    sessions: current.sessions.filter((s) => !deleteIds.has(s.gameId)),
+    dormantEvents: (current.dormantEvents ?? []).filter(
+      (e) => !deleteIds.has(e.gameId)
+    ),
+    posts: current.posts.filter((p) => !deleteIds.has(p.gameId)),
+  })
+  return true
+}
+
+// ゲーム追加シート（ゲームタブ内のどのページからでも開けるよう
+// 共通化。ボタン自体は下ToolBarに置く、v0.15.0）。
+function addGameSheet(
+  ctx: Ctx,
+  showAdd: boolean,
+  setShowAdd: (show: boolean) => void
+) {
+  return {
+    isPresented: showAdd,
+    onChanged: setShowAdd,
+    content: <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />,
+  }
+}
+
+// 下ToolBarの追加ボタン（右寄せ）。入口リスト・値一覧など
+// ゲーム一覧でないページでも同じ位置に置く。
+function bottomAddItems(onAdd: () => void) {
+  return (
+    <Group>
+      <ToolbarSpacer sizing="flexible" placement="bottomBar" />
+      <ToolbarItem placement="bottomBar">
+        <Button title="" systemImage="plus" action={onAdd} />
+      </ToolbarItem>
+    </Group>
+  )
+}
+
+function addOnlyToolbar(onAdd: () => void) {
+  return <Toolbar>{bottomAddItems(onAdd)}</Toolbar>
+}
+
+// Sort menu + list/grid toggle + 選択モード入口（上部）と、
+// 追加ボタン／選択モードのアクション（下ToolBar、v0.15.0）。
+// 選択モード中は上部が「すべて選択／キャンセル」になり、
+// 下ToolBarが削除・休眠・解除のアクションに切り替わる。
+function gamesToolbar(
+  ctx: Ctx,
+  onAdd: () => void,
+  selection: GameSelection,
+  visibleGames: Game[]
+) {
   // The calling page re-renders on data changes via useData, so the
   // sort checkmark and toggle icon follow changes even in pushed pages.
-  const sort = gameSortOf(ctx.dataObs.value)
-  const grid = gameViewModeOf(ctx.dataObs.value) === "grid"
-  const sortItem = (
-    <ToolbarItem placement="topBarTrailing">
-      <Menu title="" systemImage="arrow.up.arrow.down">
-        {GAME_SORT_OPTIONS.map((option) => (
-          <Button
-            key={option.value}
-            title={option.title}
-            systemImage={sort === option.value ? "checkmark" : undefined}
-            action={() => setGameSort(ctx, option.value)}
-          />
-        ))}
-      </Menu>
-    </ToolbarItem>
+  const data = ctx.dataObs.value
+  const sort = gameSortOf(data)
+  const grid = gameViewModeOf(data) === "grid"
+  const validSelected = selection.selected.filter((id) =>
+    data.games.some((g) => g.id === id)
   )
-  const viewItem = (
-    <ToolbarItem placement="topBarTrailing">
-      <Button
-        title=""
-        systemImage={grid ? "list.bullet" : "square.grid.2x2"}
-        action={() => toggleGameViewMode(ctx)}
-      />
-    </ToolbarItem>
-  )
-  if (!onAdd) {
+  const toDormantCount = validSelected.filter(
+    (id) => !isDormant(data, id)
+  ).length
+  const toWakeCount = validSelected.length - toDormantCount
+  const visibleIds = visibleGames.map((g) => g.id)
+  const allVisibleSelected =
+    visibleIds.length > 0 &&
+    visibleIds.every((id) => selection.selected.includes(id))
+  if (selection.selecting) {
     return (
       <Toolbar>
-        {sortItem}
+        <ToolbarItem placement="topBarTrailing">
+          <Button
+            title={allVisibleSelected ? "選択解除" : "すべて選択"}
+            disabled={!visibleIds.length}
+            action={() =>
+              allVisibleSelected
+                ? selection.deselectAll(visibleIds)
+                : selection.selectAll(visibleIds)
+            }
+          />
+        </ToolbarItem>
         <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
-        {viewItem}
+        <ToolbarItem placement="topBarTrailing">
+          <Button title="キャンセル" action={selection.exit} />
+        </ToolbarItem>
+        <ToolbarItem placement="bottomBar">
+          <Button
+            title="削除"
+            systemImage="trash"
+            role="destructive"
+            disabled={!validSelected.length}
+            action={() => {
+              void (async () => {
+                if (await bulkDeleteGames(ctx, validSelected)) {
+                  selection.exit()
+                }
+              })()
+            }}
+          />
+        </ToolbarItem>
+        <ToolbarSpacer sizing="flexible" placement="bottomBar" />
+        <ToolbarItem placement="bottomBar">
+          <Button
+            title="休眠する"
+            systemImage="moon.zzz"
+            disabled={!toDormantCount}
+            action={() => {
+              bulkSetDormant(ctx, validSelected, true)
+              selection.exit()
+            }}
+          />
+        </ToolbarItem>
+        <ToolbarSpacer sizing="fixed" placement="bottomBar" />
+        <ToolbarItem placement="bottomBar">
+          <Button
+            title="休眠を解除"
+            systemImage="sun.max"
+            disabled={!toWakeCount}
+            action={() => {
+              bulkSetDormant(ctx, validSelected, false)
+              selection.exit()
+            }}
+          />
+        </ToolbarItem>
       </Toolbar>
     )
   }
   return (
     <Toolbar>
-      {sortItem}
-      <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
-      {viewItem}
+      <ToolbarItem placement="topBarTrailing">
+        <Menu title="" systemImage="arrow.up.arrow.down">
+          {GAME_SORT_OPTIONS.map((option) => (
+            <Button
+              key={option.value}
+              title={option.title}
+              systemImage={sort === option.value ? "checkmark" : undefined}
+              action={() => setGameSort(ctx, option.value)}
+            />
+          ))}
+        </Menu>
+      </ToolbarItem>
       <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
       <ToolbarItem placement="topBarTrailing">
-        <Button title="" systemImage="plus" action={onAdd} />
+        <Button
+          title=""
+          systemImage={grid ? "list.bullet" : "square.grid.2x2"}
+          action={() => toggleGameViewMode(ctx)}
+        />
       </ToolbarItem>
+      <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
+      <ToolbarItem placement="topBarTrailing">
+        <Button
+          title="選択"
+          systemImage="checkmark.circle"
+          disabled={!data.games.length}
+          action={selection.start}
+        />
+      </ToolbarItem>
+      {bottomAddItems(onAdd)}
     </Toolbar>
   )
 }
@@ -2629,6 +2874,11 @@ function gameContextMenu(ctx: Ctx, game: Game) {
           />
         ) : null}
         <Button
+          title={isDormant(data, game.id) ? "休眠を解除" : "休眠する"}
+          systemImage={isDormant(data, game.id) ? "sun.max" : "moon.zzz"}
+          action={() => bulkSetDormant(ctx, [game.id], !isDormant(ctx.data, game.id))}
+        />
+        <Button
           title="削除"
           systemImage="trash"
           role="destructive"
@@ -2644,23 +2894,46 @@ function GameRow({
   game,
   namespace,
   push,
+  selection,
 }: {
   ctx: Ctx
   game: Game
   namespace?: any
   push: (page: string) => void
+  // 選択モード（v0.15.0）: タップで詳細遷移ではなく選択トグルになり、
+  // 左端にチェック円、選択中は行背景が薄く色付く。
+  selection?: { selected: boolean; onToggle: () => void }
 }) {
   const data = ctx.dataObs.value
+  // 休眠中はカバーと文字を薄くして一目で分かるようにする（v0.15.0）
+  const dormant = isDormant(data, game.id)
   return (
     <HStack
       spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       contentShape={{ type: "rect", cornerRadius: 0 }}
-      contextMenu={gameContextMenu(ctx, game)}
-      onTapGesture={() => push(`game:${game.id}`)}
+      listRowBackground={
+        <Rectangle
+          fill={selection?.selected ? "rgba(108,92,231,0.14)" : "clear"}
+        />
+      }
+      contextMenu={selection ? undefined : gameContextMenu(ctx, game)}
+      onTapGesture={() =>
+        selection ? selection.onToggle() : push(`game:${game.id}`)
+      }
     >
+        {selection ? (
+          <Image
+            systemName={
+              selection.selected ? "checkmark.circle.fill" : "circle"
+            }
+            font={22}
+            foregroundStyle={selection.selected ? ACCENT : "secondaryLabel"}
+          />
+        ) : null}
         <ZStack
           alignment="bottomTrailing"
+          opacity={dormant ? 0.45 : 1}
           matchedTransitionSource={
             namespace
               ? { id: game.id, namespace }
@@ -2674,7 +2947,7 @@ function GameRow({
             cornerRadius={LIST_COVER.cornerRadius}
           />
         </ZStack>
-        <VStack alignment="leading" spacing={4}>
+        <VStack alignment="leading" spacing={4} opacity={dormant ? 0.55 : 1}>
           <HStack alignment="firstTextBaseline" spacing={5}>
             {isCleared(game) ? <MedalImage height={19} inline /> : null}
             <Text fontWeight="semibold" lineLimit={2}>
@@ -2686,6 +2959,18 @@ function GameRow({
             <Text font={12} foregroundStyle="secondaryLabel">
               累計{fmtDuration(gameTotalSec(data, game.id))}
             </Text>
+            {dormant ? (
+              <HStack spacing={3}>
+                <Image
+                  systemName="moon.zzz.fill"
+                  font={11}
+                  foregroundStyle="secondaryLabel"
+                />
+                <Text font={12} foregroundStyle="secondaryLabel">
+                  休眠中
+                </Text>
+              </HStack>
+            ) : null}
           </HStack>
         </VStack>
         <Spacer />
@@ -2694,12 +2979,14 @@ function GameRow({
             プレイ中
           </Text>
         ) : null}
-        <Image
-          systemName="chevron.right"
-          font={13}
-          fontWeight="semibold"
-          foregroundStyle="secondaryLabel"
-        />
+        {selection ? null : (
+          <Image
+            systemName="chevron.right"
+            font={13}
+            fontWeight="semibold"
+            foregroundStyle="secondaryLabel"
+          />
+        )}
     </HStack>
   )
 }
@@ -2709,11 +2996,15 @@ function GameGrid({
   games,
   namespace,
   push,
+  selection,
 }: {
   ctx: Ctx
   games: Game[]
   namespace?: any
   push: (page: string) => void
+  // 選択モード（v0.15.0）: タップで選択トグル、カバー左上に
+  // チェック円、選択中はカバーにアクセント色の枠が付く。
+  selection?: GameSelection
 }) {
   const data = ctx.dataObs.value
   // Fixed 3-column grid. Cell width from the screen width: outer
@@ -2743,8 +3034,14 @@ function GameGrid({
             spacing={6}
             frame={{ width: cellWidth }}
             contentShape={{ type: "rect", cornerRadius: 10 }}
-            contextMenu={gameContextMenu(ctx, game)}
-            onTapGesture={() => push(`game:${game.id}`)}
+            contextMenu={
+              selection?.selecting ? undefined : gameContextMenu(ctx, game)
+            }
+            onTapGesture={() =>
+              selection?.selecting
+                ? selection.toggle(game.id)
+                : push(`game:${game.id}`)
+            }
           >
             <ZStack
               alignment="topTrailing"
@@ -2754,7 +3051,10 @@ function GameGrid({
                   : undefined
               }
             >
-              <ZStack alignment="bottomTrailing">
+              <ZStack
+                alignment="bottomTrailing"
+                opacity={isDormant(data, game.id) ? 0.45 : 1}
+              >
                 <CoverImage
                   game={game}
                   width={cellWidth}
@@ -2779,6 +3079,45 @@ function GameGrid({
                   </Text>
                 </ZStack>
               ) : null}
+              {selection?.selecting ? (
+                <ZStack
+                  alignment="topLeading"
+                  frame={{ width: cellWidth, height: coverHeight }}
+                >
+                  {selection.selected.includes(game.id) ? (
+                    <RoundedRectangle
+                      fill="clear"
+                      stroke={{
+                        shapeStyle: ACCENT,
+                        strokeStyle: { lineWidth: 3 },
+                      }}
+                      frame={{ width: cellWidth, height: coverHeight }}
+                      cornerRadius={10}
+                    />
+                  ) : null}
+                  <ZStack padding={{ top: 6, leading: 6 }}>
+                    <Image
+                      systemName={
+                        selection.selected.includes(game.id)
+                          ? "checkmark.circle.fill"
+                          : "circle"
+                      }
+                      font={24}
+                      foregroundStyle={
+                        selection.selected.includes(game.id)
+                          ? ACCENT
+                          : "rgba(255,255,255,0.9)"
+                      }
+                      background={
+                        selection.selected.includes(game.id)
+                          ? "white"
+                          : "rgba(0,0,0,0.25)"
+                      }
+                      clipShape="circle"
+                    />
+                  </ZStack>
+                </ZStack>
+              ) : null}
             </ZStack>
             <Text
               font={titleFont}
@@ -2786,11 +3125,26 @@ function GameGrid({
               foregroundStyle="label"
               lineLimit={2}
               multilineTextAlignment="leading"
+              opacity={isDormant(data, game.id) ? 0.55 : 1}
               frame={{ width: cellWidth, height: titleHeight, alignment: "topLeading" }}
             >
               {game.title}
             </Text>
-            <PlatformBadge platform={game.platform} />
+            <HStack spacing={6}>
+              <PlatformBadge platform={game.platform} />
+              {isDormant(data, game.id) ? (
+                <HStack spacing={3}>
+                  <Image
+                    systemName="moon.zzz.fill"
+                    font={11}
+                    foregroundStyle="secondaryLabel"
+                  />
+                  <Text font={12} foregroundStyle="secondaryLabel">
+                    休眠中
+                  </Text>
+                </HStack>
+              ) : null}
+            </HStack>
           </VStack>
       ))}
     </LazyVGrid>
@@ -2937,12 +3291,15 @@ function FilterValuesPage({
   push: (page: string) => void
 }) {
   const data = useData(ctx)
+  const [showAdd, setShowAdd] = useState(false)
   const values = filterValues(data, kind)
   return (
     <List
       listStyle="plain"
       navigationTitle={FILTER_META[kind].title}
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      safeAreaInset={gamesBottomInset(!!data.active)}
+      toolbar={addOnlyToolbar(() => setShowAdd(true))}
+      sheet={addGameSheet(ctx, showAdd, setShowAdd)}
     >
       {values.length ? (
         values.map((entry) => (
@@ -2998,6 +3355,8 @@ function FilteredGamesPage({
 }) {
   const data = useData(ctx)
   const [query, setQuery] = useState("")
+  const [showAdd, setShowAdd] = useState(false)
+  const selection = useGameSelection(ctx)
   const games = sortGames(
     data,
     data.games.filter(
@@ -3006,20 +3365,36 @@ function FilteredGamesPage({
     gameSortOf(data)
   )
   const grid = gameViewModeOf(data) === "grid"
+  const selectedCount = selection.selected.filter((id) =>
+    data.games.some((g) => g.id === id)
+  ).length
+  const title = selection.selecting
+    ? selectedCount
+      ? `${selectedCount}件選択中`
+      : "項目を選択"
+    : label
   if (grid && games.length) {
     return (
       <ScrollView
-        navigationTitle={label}
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        navigationTitle={title}
+        tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
+        safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
         searchable={gamesSearchable(query, setQuery)}
-        toolbar={gamesToolbar(ctx)}
+        toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
+        sheet={addGameSheet(ctx, showAdd, setShowAdd)}
       >
         <VStack
           spacing={0}
           padding={{ top: 16, bottom: 16, leading: 16, trailing: 16 }}
           frame={{ maxWidth: "infinity" }}
         >
-          <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} />
+          <GameGrid
+            ctx={ctx}
+            games={games}
+            namespace={namespace}
+            push={push}
+            selection={selection}
+          />
         </VStack>
       </ScrollView>
     )
@@ -3027,10 +3402,12 @@ function FilteredGamesPage({
   return (
     <List
       listStyle="plain"
-      navigationTitle={label}
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      navigationTitle={title}
+      tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
+      safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
       searchable={gamesSearchable(query, setQuery)}
-      toolbar={gamesToolbar(ctx)}
+      toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
+      sheet={addGameSheet(ctx, showAdd, setShowAdd)}
     >
       {games.length ? (
         games.map((game) => (
@@ -3040,7 +3417,14 @@ function FilteredGamesPage({
             game={game}
             namespace={namespace}
             push={push}
-           
+            selection={
+              selection.selecting
+                ? {
+                    selected: selection.selected.includes(game.id),
+                    onToggle: () => selection.toggle(game.id),
+                  }
+                : undefined
+            }
           />
         ))
       ) : (
@@ -3069,6 +3453,7 @@ function AllGamesPage({
   const data = useData(ctx)
   const [showAdd, setShowAdd] = useState(false)
   const [query, setQuery] = useState("")
+  const selection = useGameSelection(ctx)
   const searching = !!query.trim()
   const games = sortGames(
     data,
@@ -3077,12 +3462,16 @@ function AllGamesPage({
   )
   const emptyMessage = searching
     ? "結果がありません"
-    : "まだゲームが登録されていません。右上の＋から追加しよう。"
-  const sheet = {
-    isPresented: showAdd,
-    onChanged: setShowAdd,
-    content: <AddGameSheet ctx={ctx} onClose={() => setShowAdd(false)} />,
-  }
+    : "まだゲームが登録されていません。下の＋から追加しよう。"
+  const sheet = addGameSheet(ctx, showAdd, setShowAdd)
+  const selectedCount = selection.selected.filter((id) =>
+    data.games.some((g) => g.id === id)
+  ).length
+  const title = selection.selecting
+    ? selectedCount
+      ? `${selectedCount}件選択中`
+      : "項目を選択"
+    : "すべてのゲーム"
   // Grid mode is a ScrollView, not a List: NavigationLinks nested in
   // a List row made the system attach disclosure chevrons and shift
   // the grid (v0.5.6). The ScrollView layout is the proven one.
@@ -3090,10 +3479,11 @@ function AllGamesPage({
   if (grid) {
     return (
       <ScrollView
-        navigationTitle="すべてのゲーム"
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        navigationTitle={title}
+        tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
+        safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
         searchable={gamesSearchable(query, setQuery)}
-        toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+        toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
         sheet={sheet}
       >
         <VStack
@@ -3114,7 +3504,13 @@ function AllGamesPage({
                   </Text>
                 </HStack>
               ) : null}
-              <GameGrid ctx={ctx} games={games} namespace={namespace} push={push} />
+              <GameGrid
+                ctx={ctx}
+                games={games}
+                namespace={namespace}
+                push={push}
+                selection={selection}
+              />
             </VStack>
           ) : (
             <Text
@@ -3131,10 +3527,11 @@ function AllGamesPage({
   return (
     <List
       listStyle="plain"
-      navigationTitle="すべてのゲーム"
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      navigationTitle={title}
+      tabBarVisibility={selection.selecting ? "hidden" : "automatic"}
+      safeAreaInset={gamesBottomInset(!!data.active, selection.selecting)}
       searchable={gamesSearchable(query, setQuery)}
-      toolbar={gamesToolbar(ctx, () => setShowAdd(true))}
+      toolbar={gamesToolbar(ctx, () => setShowAdd(true), selection, games)}
       sheet={sheet}
     >
       {games.length ? (
@@ -3154,7 +3551,14 @@ function AllGamesPage({
               game={game}
               namespace={namespace}
               push={push}
-             
+              selection={
+                selection.selecting
+                  ? {
+                      selected: selection.selected.includes(game.id),
+                      onToggle: () => selection.toggle(game.id),
+                    }
+                  : undefined
+              }
             />
           ))}
         </Section>
@@ -3169,8 +3573,8 @@ function AllGamesPage({
 
 // Games-tab root: entry list + path-based destination routing.
 // Pages: "all", "values:<kind>", "filtered:<kind>:<value>", "game:<id>".
-// The add-game button lives on the all-games page
-// (the initial view), so the root needs no toolbar.
+// The add-game button sits in the bottom toolbar on every page of
+// the tab (root, values, filtered, all) since v0.15.0.
 function GamesRoot({
   ctx,
   namespace,
@@ -3181,13 +3585,16 @@ function GamesRoot({
   path: { value: string[]; setValue: (next: string[]) => void }
 }) {
   const data = useData(ctx)
+  const [showAdd, setShowAdd] = useState(false)
   const push = (page: string) => path.setValue([...path.value, page])
   return (
     <NavigationStack path={path} preferredColorScheme={appearancePref()}>
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
-        safeAreaInset={miniPlayerInset(!!data.active)}
+        safeAreaInset={gamesBottomInset(!!data.active)}
+        toolbar={addOnlyToolbar(() => setShowAdd(true))}
+        sheet={addGameSheet(ctx, showAdd, setShowAdd)}
         navigationDestination={
           <NavigationDestination>
             {(page: string) => {
@@ -3280,6 +3687,8 @@ function GameDetail({
   const [showEdit, setShowEdit] = useState(false)
   const [showClear, setShowClear] = useState(false)
   const [showAdjust, setShowAdjust] = useState(false)
+  const [editingDormant, setEditingDormant] =
+    useState<DormantEvent | null>(null)
   const coverFile = game ? coverPath(game) : undefined
   const coverUrl = game?.coverUrl
   // Include coverUrl in the key: changing the cover overwrites the same
@@ -3362,6 +3771,27 @@ function GameDetail({
   const posts = data.posts
     .filter((p) => p.gameId === gameId)
     .sort((a, b) => b.createdAt - a.createdAt)
+  // 休眠イベント（v0.15.0）はセッション履歴に混ぜて表示する。
+  // フィードには出さない（buildTimelineはsessionsしか見ない）。
+  const dormantEvents = (data.dormantEvents ?? [])
+    .filter((e) => e.gameId === gameId)
+    .sort((a, b) => b.at - a.at)
+  const dormantNow = isDormant(data, gameId)
+  type HistoryEntry =
+    | { kind: "session"; at: number; session: Session }
+    | { kind: "dormant"; at: number; event: DormantEvent }
+  const history: HistoryEntry[] = [
+    ...sessions.map(
+      (session): HistoryEntry => ({
+        kind: "session",
+        at: session.startedAt,
+        session,
+      })
+    ),
+    ...dormantEvents.map(
+      (event): HistoryEntry => ({ kind: "dormant", at: event.at, event })
+    ),
+  ].sort((a, b) => b.at - a.at)
   const isActive = data.active && data.active.gameId === gameId
   const last = gameLastPlayedAt(data, gameId)
   const fg = theme?.fg
@@ -3412,7 +3842,7 @@ function GameDetail({
       navigationTitle={game.title}
       navigationBarTitleDisplayMode="inline"
       scrollContentBackground="hidden"
-      safeAreaInset={miniPlayerInset(!!data.active)}
+      safeAreaInset={gamesBottomInset(!!data.active)}
       toolbarColorScheme={
         theme
           ? {
@@ -3469,6 +3899,27 @@ function GameDetail({
                 systemImage="slider.horizontal.3"
                 action={() => setShowAdjust(true)}
               />
+              <Button
+                title={dormantNow ? "休眠を解除" : "休眠する"}
+                systemImage={dormantNow ? "sun.max" : "moon.zzz"}
+                action={() => {
+                  // 切り替え日時をイベントとして記録する（v0.15.0）。
+                  // 履歴から日時編集・取り消しができる。
+                  const event: DormantEvent = {
+                    id: uid(),
+                    gameId,
+                    at: Date.now(),
+                    dormant: !isDormant(ctx.data, gameId),
+                  }
+                  ctx.update({
+                    ...ctx.data,
+                    dormantEvents: [
+                      event,
+                      ...(ctx.data.dormantEvents ?? []),
+                    ],
+                  })
+                }}
+              />
             </Menu>
           </ToolbarItem>
         </Toolbar>
@@ -3478,6 +3929,7 @@ function GameDetail({
           showManual ||
           editingSession !== null ||
           editingPost !== null ||
+          editingDormant !== null ||
           showEdit ||
           showClear ||
           showAdjust,
@@ -3486,6 +3938,7 @@ function GameDetail({
             setShowManual(false)
             setEditingSession(null)
             setEditingPost(null)
+            setEditingDormant(null)
             setShowEdit(false)
             setShowClear(false)
             setShowAdjust(false)
@@ -3542,6 +3995,21 @@ function GameDetail({
             ctx={ctx}
             game={game}
             onClose={() => setShowEdit(false)}
+          />
+        ) : editingDormant ? (
+          <DormantEditSheet
+            key={editingDormant.id}
+            event={editingDormant}
+            onSave={(at) => {
+              ctx.update({
+                ...ctx.data,
+                dormantEvents: (ctx.data.dormantEvents ?? []).map((e) =>
+                  e.id === editingDormant.id ? { ...e, at } : e
+                ),
+              })
+              setEditingDormant(null)
+            }}
+            onClose={() => setEditingDormant(null)}
           />
         ) : editingPost ? (
           <EditPostSheet
@@ -3642,6 +4110,18 @@ function GameDetail({
                           gameClearedTotalSec(data, game, Date.now())
                         )}`
                       : "クリア済み"}
+                  </Text>
+                </HStack>
+              ) : null}
+              {dormantNow ? (
+                <HStack spacing={4}>
+                  <Image
+                    systemName="moon.zzz.fill"
+                    font={13}
+                    foregroundStyle={fg2}
+                  />
+                  <Text font={14} fontWeight="semibold" foregroundStyle={fg2}>
+                    休眠中
                   </Text>
                 </HStack>
               ) : null}
@@ -3788,17 +4268,109 @@ function GameDetail({
           </HStack>
         }
       >
-        {sessions.length ? (
-          sessions.map((session) => (
-            <VStack
-              key={session.id}
+        {history.length ? (
+          history.map((entry) =>
+            entry.kind === "dormant" ? (
+              <VStack
+                key={entry.event.id}
+                spacing={0}
+                padding={{ vertical: 4 }}
+                listRowSeparator="visible"
+                listRowSeparatorTint={separatorTint}
+                listRowBackground={<Rectangle fill="clear" />}
+                leadingSwipeActions={{
+                  allowsFullSwipe: true,
+                  actions: [
+                    <Button
+                      title="編集"
+                      systemImage="pencil"
+                      tint={editTint}
+                      action={() => setEditingDormant(entry.event)}
+                    />,
+                  ],
+                }}
+                trailingSwipeActions={{
+                  allowsFullSwipe: true,
+                  actions: [
+                    <Button
+                      title="取り消す"
+                      systemImage="trash"
+                      role="destructive"
+                      tint="#FF3B30"
+                      action={() =>
+                        ctx.update({
+                          ...ctx.data,
+                          dormantEvents: (
+                            ctx.data.dormantEvents ?? []
+                          ).filter((e) => e.id !== entry.event.id),
+                        })
+                      }
+                    />,
+                  ],
+                }}
+                contextMenu={{
+                  menuItems: (
+                    <Group>
+                      <Button
+                        title="編集"
+                        systemImage="pencil"
+                        action={() => setEditingDormant(entry.event)}
+                      />
+                      <Button
+                        title="取り消す"
+                        systemImage="trash"
+                        role="destructive"
+                        action={() => {
+                          void (async () => {
+                            if (
+                              await confirmDelete(
+                                entry.event.dormant
+                                  ? "この休眠開始を取り消します。休眠状態は前後の記録から再計算されます。"
+                                  : "この休眠解除を取り消します。休眠状態は前後の記録から再計算されます。"
+                              )
+                            ) {
+                              ctx.update({
+                                ...ctx.data,
+                                dormantEvents: (
+                                  ctx.data.dormantEvents ?? []
+                                ).filter((e) => e.id !== entry.event.id),
+                              })
+                            }
+                          })()
+                        }}
+                      />
+                    </Group>
+                  ),
+                }}
+              >
+                <HStack spacing={10}>
+                  <Image
+                    systemName={
+                      entry.event.dormant ? "moon.zzz.fill" : "sun.max.fill"
+                    }
+                    foregroundStyle={fg2}
+                  />
+                  <VStack alignment="leading" spacing={2}>
+                    <Text foregroundStyle={fg}>
+                      {fmtDateTime(entry.event.at)}
+                    </Text>
+                    <Text font={12} foregroundStyle={fg2}>
+                      {entry.event.dormant ? "休眠開始" : "休眠解除"}
+                    </Text>
+                  </VStack>
+                  <Spacer />
+                </HStack>
+              </VStack>
+            ) : (
+              <VStack
+                key={entry.session.id}
               spacing={0}
               padding={{ vertical: 4 }}
               listRowSeparator="visible"
               listRowSeparatorTint={separatorTint}
               listRowBackground={<Rectangle fill="clear" />}
               leadingSwipeActions={
-                session.source !== "adjustment"
+                entry.session.source !== "adjustment"
                   ? {
                       allowsFullSwipe: true,
                       actions: [
@@ -3806,7 +4378,7 @@ function GameDetail({
                           title="編集"
                           systemImage="pencil"
                           tint={editTint}
-                          action={() => setEditingSession(session)}
+                          action={() => setEditingSession(entry.session)}
                         />,
                       ],
                     }
@@ -3817,7 +4389,7 @@ function GameDetail({
                 actions: [
                   <Button
                     title={
-                      session.source === "adjustment" ? "取り消す" : "削除"
+                      entry.session.source === "adjustment" ? "取り消す" : "削除"
                     }
                     systemImage="trash"
                     role="destructive"
@@ -3826,7 +4398,7 @@ function GameDetail({
                       ctx.update({
                         ...ctx.data,
                         sessions: ctx.data.sessions.filter(
-                          (s) => s.id !== session.id
+                          (s) => s.id !== entry.session.id
                         ),
                       })
                     }
@@ -3836,16 +4408,16 @@ function GameDetail({
               contextMenu={{
                 menuItems: (
                   <Group>
-                    {session.source !== "adjustment" ? (
+                    {entry.session.source !== "adjustment" ? (
                       <Button
                         title="編集"
                         systemImage="pencil"
-                        action={() => setEditingSession(session)}
+                        action={() => setEditingSession(entry.session)}
                       />
                     ) : null}
                     <Button
                       title={
-                        session.source === "adjustment"
+                        entry.session.source === "adjustment"
                           ? "上書きを取り消す"
                           : "削除"
                       }
@@ -3855,7 +4427,7 @@ function GameDetail({
                         void (async () => {
                           if (
                             await confirmDelete(
-                              session.source === "adjustment"
+                              entry.session.source === "adjustment"
                                 ? "この上書きを取り消します。累計プレイ時間は上書き前の計算に戻ります。"
                                 : "このセッション記録を削除します。投稿は残ります。"
                             )
@@ -3863,7 +4435,7 @@ function GameDetail({
                             ctx.update({
                               ...ctx.data,
                               sessions: ctx.data.sessions.filter(
-                                (s) => s.id !== session.id
+                                (s) => s.id !== entry.session.id
                               ),
                             })
                           }
@@ -3877,9 +4449,9 @@ function GameDetail({
               <HStack spacing={10}>
               <Image
                 systemName={
-                  session.source === "timer"
+                  entry.session.source === "timer"
                     ? "timer"
-                    : session.source === "adjustment"
+                    : entry.session.source === "adjustment"
                       ? "slider.horizontal.3"
                       : "square.and.pencil"
                 }
@@ -3887,21 +4459,21 @@ function GameDetail({
               />
               <VStack alignment="leading" spacing={2}>
                 <Text foregroundStyle={fg}>
-                  {fmtDateTime(session.startedAt)}
+                  {fmtDateTime(entry.session.startedAt)}
                 </Text>
                 <Text font={12} foregroundStyle={fg2}>
-                  {session.source === "timer"
+                  {entry.session.source === "timer"
                     ? "タイマー"
-                    : session.source === "adjustment"
+                    : entry.session.source === "adjustment"
                       ? "上書き"
                       : "手入力"}
                 </Text>
               </VStack>
               <Spacer />
               <Text fontWeight="semibold" foregroundStyle={fg}>
-                {session.source === "adjustment"
-                  ? `=${fmtDuration(session.durationSec)}`
-                  : fmtDuration(session.durationSec)}
+                {entry.session.source === "adjustment"
+                  ? `=${fmtDuration(entry.session.durationSec)}`
+                  : fmtDuration(entry.session.durationSec)}
               </Text>
               </HStack>
             </VStack>
@@ -4680,6 +5252,59 @@ function AdjustPlayTimeSheet({
   )
 }
 
+// 休眠イベントの日時編集（セッション履歴の右スワイプ／長押しから）。
+// 日時を変えると休眠状態と積みゲー推移がその日付で再計算される。
+// 未来日時は保存不可（クリア記録シートと同じ扱い）。
+function DormantEditSheet({
+  event,
+  onSave,
+  onClose,
+}: {
+  event: DormantEvent
+  onSave: (at: number) => void
+  onClose: () => void
+}) {
+  const [date, setDate] = useState(event.at)
+  const valid = date <= Date.now()
+  return (
+    <NavigationStack preferredColorScheme={appearancePref()}>
+      <Form
+        navigationTitle={event.dormant ? "休眠開始を編集" : "休眠解除を編集"}
+        navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title="保存"
+              disabled={!valid}
+              action={() => onSave(date)}
+            />
+          ),
+        }}
+      >
+        <Section
+          footer={
+            <Text>
+              {valid
+                ? "この日時に切り替えたものとして、休眠状態と積みゲー本数の推移が再計算されます。"
+                : "未来の日時は指定できません。"}
+            </Text>
+          }
+        >
+          <DatePicker
+            title="日時"
+            value={date}
+            onChanged={setDate}
+            displayedComponents={["date", "hourAndMinute"]}
+          />
+        </Section>
+      </Form>
+    </NavigationStack>
+  )
+}
+
 function SessionEditSheet({
   session,
   onSave,
@@ -5372,6 +5997,76 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               </Chart>
             </VStack>
           ) : null}
+          {/* 積みゲー本数と推移（v0.15.0）。未クリア・休眠してない・
+              クリア率対象外でないゲームの数。登録で増え、クリアと
+              休眠開始で減り、休眠解除で戻る。推移は半透明で
+              塗りつぶした曲線（AreaChart＋LineChartの重ね描き）で、
+              期間切替に追従する。本数は期間に追従しない現在値。 */}
+          {ctx.data.games.length > 0 ? (
+            <VStack
+              alignment="leading"
+              spacing={8}
+              frame={{ maxWidth: "infinity", alignment: "leading" }}
+              padding={{ top: 8, bottom: 4 }}
+              listRowSeparator="hidden"
+            >
+              <HStack spacing={8}>
+                <Image
+                  systemName="books.vertical.fill"
+                  font={17}
+                  foregroundStyle={ACCENT}
+                />
+                <Text fontWeight="semibold">積みゲー本数</Text>
+                <Spacer />
+                <Text font={28} fontWeight="bold">
+                  {stats.backlogCount}本
+                </Text>
+              </HStack>
+              <Text font={13} foregroundStyle="secondaryLabel">
+                {stats.dormantCount > 0
+                  ? `未クリアで休眠していないゲーム（休眠中${stats.dormantCount}本は含みません）`
+                  : "未クリアで休眠していないゲーム"}
+              </Text>
+              <Chart
+                frame={{ height: 140 }}
+                chartLegend="hidden"
+                chartYScale={{
+                  domain: {
+                    from: 0,
+                    to: Math.max(
+                      1,
+                      ...stats.backlogTrend.map((d) => d.count)
+                    ),
+                  },
+                  type: "linear",
+                }}
+              >
+                <AreaChart
+                  marks={stats.backlogTrend.map((d) => ({
+                    label: d.label,
+                    value: d.count,
+                    foregroundStyle: [
+                      "rgba(108,92,231,0.38)",
+                      "rgba(108,92,231,0.06)",
+                    ],
+                    interpolationMethod: "monotone",
+                  }))}
+                />
+                <LineChart
+                  marks={stats.backlogTrend.map((d) => ({
+                    label: d.label,
+                    value: d.count,
+                    foregroundStyle: ACCENT,
+                    lineStyle: { lineWidth: 2.5 },
+                    interpolationMethod: "monotone",
+                    ...(stats.backlogTrend.length <= 12
+                      ? { symbol: "circle", symbolSize: 30 }
+                      : {}),
+                  }))}
+                />
+              </Chart>
+            </VStack>
+          ) : null}
         </Section>
 
         <Section
@@ -5747,7 +6442,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.6</Text>
+            <Text>0.15.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
