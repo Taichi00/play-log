@@ -1000,32 +1000,55 @@ function CoverImage({
   const shadowProp = shadow
     ? { color: "rgba(0,0,0,0.3)", radius: 16, y: 8 }
     : undefined
+  // グレー・透明度80%（不透明度20%）の枠線。角丸に沿わせる。
+  const outline = (
+    <RoundedRectangle
+      fill="clear"
+      stroke={{
+        shapeStyle: "rgba(128,128,128,0.2)",
+        strokeStyle: { lineWidth: 1 },
+      }}
+      frame={{ width, height }}
+      cornerRadius={cornerRadius}
+    />
+  )
   if (path) {
     return (
-      <Image
-        filePath={path}
-        resizable
-        scaleToFill
-        frame={{ width, height }}
-        clipShape={{ type: "rect", cornerRadius }}
-        shadow={shadowProp}
-      />
+      <ZStack>
+        <Image
+          filePath={path}
+          resizable
+          scaleToFill
+          frame={{ width, height }}
+          clipShape={{ type: "rect", cornerRadius }}
+          shadow={shadowProp}
+        />
+        {outline}
+      </ZStack>
     )
   }
   if (game.coverUrl) {
     return (
-      <Image
-        imageUrl={game.coverUrl}
-        resizable
-        scaleToFill
-        frame={{ width, height }}
-        clipShape={{ type: "rect", cornerRadius }}
-        shadow={shadowProp}
-        placeholder={placeholder}
-      />
+      <ZStack>
+        <Image
+          imageUrl={game.coverUrl}
+          resizable
+          scaleToFill
+          frame={{ width, height }}
+          clipShape={{ type: "rect", cornerRadius }}
+          shadow={shadowProp}
+          placeholder={placeholder}
+        />
+        {outline}
+      </ZStack>
     )
   }
-  return placeholder
+  return (
+    <ZStack>
+      {placeholder}
+      {outline}
+    </ZStack>
+  )
 }
 
 // プラットフォームごとのテーマカラー。プリセット外の自由入力名にも
@@ -3418,25 +3441,14 @@ function GameDetail({
           listRowSeparator="hidden"
           listRowBackground={<Rectangle fill="clear" />}
         >
-          <ZStack>
-            <CoverImage
-              key={game.coverUrl || "no-cover"}
-              game={game}
-              width={200}
-              height={266}
-              cornerRadius={12}
-              shadow
-            />
-            <RoundedRectangle
-              fill="clear"
-              stroke={{
-                shapeStyle: "rgba(255,255,255,0.35)",
-                strokeStyle: { lineWidth: 1 },
-              }}
-              frame={{ width: 200, height: 266 }}
-              cornerRadius={12}
-            />
-          </ZStack>
+          <CoverImage
+            key={game.coverUrl || "no-cover"}
+            game={game}
+            width={200}
+            height={266}
+            cornerRadius={12}
+            shadow
+          />
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
@@ -3925,6 +3937,15 @@ function CoverPickerSheet({
                             />
                           }
                         />
+                        <RoundedRectangle
+                          fill="clear"
+                          stroke={{
+                            shapeStyle: "rgba(128,128,128,0.2)",
+                            strokeStyle: { lineWidth: 1 },
+                          }}
+                          frame={{ width: 104, height: 139 }}
+                          cornerRadius={8}
+                        />
                         {isCurrent ? (
                           <RoundedRectangle
                             fill="clear"
@@ -4326,21 +4347,32 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
               }}
             >
               <HStack spacing={12}>
-                {c.coverUrl ? (
-                  <Image
-                    imageUrl={c.coverUrl}
-                    resizable
-                    scaleToFill
-                    frame={{ width: 40, height: 53 }}
-                    clipShape={{ type: "rect", cornerRadius: 6 }}
-                  />
-                ) : (
+                <ZStack>
+                  {c.coverUrl ? (
+                    <Image
+                      imageUrl={c.coverUrl}
+                      resizable
+                      scaleToFill
+                      frame={{ width: 40, height: 53 }}
+                      clipShape={{ type: "rect", cornerRadius: 6 }}
+                    />
+                  ) : (
+                    <RoundedRectangle
+                      fill="systemGray5"
+                      frame={{ width: 40, height: 53 }}
+                      cornerRadius={6}
+                    />
+                  )}
                   <RoundedRectangle
-                    fill="systemGray5"
+                    fill="clear"
+                    stroke={{
+                      shapeStyle: "rgba(128,128,128,0.2)",
+                      strokeStyle: { lineWidth: 1 },
+                    }}
                     frame={{ width: 40, height: 53 }}
                     cornerRadius={6}
                   />
-                )}
+                </ZStack>
                 <VStack alignment="leading" spacing={3}>
                   <Text fontWeight="semibold" lineLimit={2}>
                     {c.title}
@@ -4810,7 +4842,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.28</Text>
+            <Text>0.12.29</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
