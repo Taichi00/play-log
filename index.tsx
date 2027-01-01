@@ -6937,7 +6937,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.20.0"
+            value="0.20.1"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -6965,7 +6965,10 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
                     cancelLabel: "キャンセル",
                     confirmLabel: "終了する",
                   })
-                  if (ok) Script.exit()
+                  if (ok) {
+                    releaseInstance()
+                    Script.exit()
+                  }
                 } catch (e) {
                   // ダイアログを出せない場合は何もしない。
                 }
@@ -7229,7 +7232,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.20.0</Text>
+          <Text>0.20.1</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
@@ -7310,7 +7313,126 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
   )
 }
 
+// ---------- 同時起動防止（v0.20.1） ----------
+// Scriptingに通常起動（スクリプト一覧等）向けの単一起動設定は無く、
+// 公式の singleMode / run_single は Script.run やURL起動経由のときだけ
+// 効く。そのため共有ストレージに「実行中マーカー＋ハートビート」を置き、
+// 2個目は起動時に検知して案内を出して終了する。
+// マーカーは3秒ごとに更新し、10秒以上古ければ死んだインスタンスの
+// 残骸とみなして起動を許可する（クラッシュ後も最大10秒待てば開ける）。
+const INSTANCE_KEY = "playlog-running-instance"
+const INSTANCE_ID = uid()
+const INSTANCE_HEARTBEAT_MS = 3000
+const INSTANCE_FRESH_MS = 10000
+let instanceHeartbeat: any = null
+
+function readInstanceMarker(): { id: string; ts: number } | null {
+  try {
+    const raw = Storage.get(INSTANCE_KEY, { shared: true })
+    if (!raw) return null
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw
+    if (!parsed || typeof parsed.id !== "string") return null
+    if (typeof parsed.ts !== "number" || !isFinite(parsed.ts)) return null
+    return parsed
+  } catch (e) {
+    return null
+  }
+}
+
+function writeInstanceMarker() {
+  try {
+    Storage.set(
+      INSTANCE_KEY,
+      JSON.stringify({ id: INSTANCE_ID, ts: Date.now() }),
+      { shared: true }
+    )
+  } catch (e) {
+    // 書けなくてもアプリ自体は動かす（防止が効かないだけ）。
+  }
+}
+
+function releaseInstance() {
+  if (instanceHeartbeat) {
+    clearInterval(instanceHeartbeat)
+    instanceHeartbeat = null
+  }
+  try {
+    const marker = readInstanceMarker()
+    // 自分のマーカーのときだけ消す（引き継いだ側を消さない）。
+    if (marker && marker.id === INSTANCE_ID) {
+      Storage.set(INSTANCE_KEY, "", { shared: true })
+    }
+  } catch (e) {
+    // 消せなくても鮮度判定で10秒後に無効になる。
+  }
+}
+
+async function claimInstance(): Promise<boolean> {
+  const marker = readInstanceMarker()
+  if (
+    marker &&
+    marker.id !== INSTANCE_ID &&
+    Date.now() - marker.ts < INSTANCE_FRESH_MS
+  ) {
+    return false
+  }
+  writeInstanceMarker()
+  // 同時起動の競合対策: 少し待って自分のマーカーが残っているか確認。
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  const after = readInstanceMarker()
+  return !!after && after.id === INSTANCE_ID
+}
+
+function startInstanceHeartbeat() {
+  writeInstanceMarker()
+  instanceHeartbeat = setInterval(() => {
+    const marker = readInstanceMarker()
+    if (marker && marker.id !== INSTANCE_ID) {
+      // 別のインスタンスが引き継いだ（こちらが止まっている間に
+      // 起動された等）。マーカーを取り合わず、更新を止める。
+      clearInterval(instanceHeartbeat)
+      instanceHeartbeat = null
+      return
+    }
+    writeInstanceMarker()
+  }, INSTANCE_HEARTBEAT_MS)
+}
+
+function AlreadyRunningView() {
+  return (
+    <VStack spacing={16} padding={{ horizontal: 32, vertical: 32 }} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+      <Spacer />
+      <Image systemName="rectangle.on.rectangle.slash" font={44} />
+      <Text font={20} fontWeight="bold">
+        すでに起動しています
+      </Text>
+      <Text font={15} foregroundStyle="secondary">
+        PlayLogは別の画面で起動中です。記録の競合を防ぐため、こちらは終了してください。起動中の画面が見当たらない場合は、10秒ほど待ってから開き直してください。
+      </Text>
+      <Button
+        title="閉じる"
+        action={() => {
+          haptic("light")
+          Script.exit()
+        }}
+      />
+      <Spacer />
+    </VStack>
+  )
+}
+
 async function run() {
+  const claimed = await claimInstance()
+  if (!claimed) {
+    haptic("warning")
+    await Navigation.present({
+      element: <AlreadyRunningView />,
+      modalPresentationStyle: "fullScreen",
+    })
+    Script.exit()
+    return
+  }
+  startInstanceHeartbeat()
   // フルスクリーン表示（v0.16.0）。デフォルトのpageSheetだと
   // 上部にシートの余白が残るため、アプリらしく全画面で出す。
   // 閉じるジェスチャーは付けず、終了は設定画面のボタンから行う。
@@ -7318,6 +7440,7 @@ async function run() {
     element: <App />,
     modalPresentationStyle: "fullScreen",
   })
+  releaseInstance()
   Script.exit()
 }
 
