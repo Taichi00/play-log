@@ -1180,11 +1180,41 @@ function fmtDayHeading(ts: number, now: number): string {
     : `${d.getFullYear()}年${base}`
 }
 
-// セッション見出し行。タップでゲームタブの詳細へ移動する。
+// フィード見出しの長押しメニュー。ゲームタブのgameContextMenuから
+// 削除を除いたもの。他ゲーム計測中は項目が無いのでメニュー自体を
+// 出さない（undefinedを返す）。
+function timelineHeaderContextMenu(ctx: Ctx, game: Game) {
+  const data = ctx.dataObs.value
+  const isActive = data.active?.gameId === game.id
+  if (!isActive && data.active) return undefined
+  return {
+    menuItems: (
+      <Group>
+        {isActive ? (
+          <Button
+            title="プレイ中画面を開く"
+            systemImage="play.circle"
+            action={ctx.openPlaying}
+          />
+        ) : (
+          <Button
+            title="プレイ開始"
+            systemImage="play.fill"
+            action={() => ctx.startTimer(game.id)}
+          />
+        )}
+      </Group>
+    ),
+  }
+}
+
+// セッション見出し行。タップでゲームタブの詳細へ移動、長押しでプレイ開始。
 function TimelineSessionHeader({
+  ctx,
   entry,
   onTap,
 }: {
+  ctx: Ctx
   entry: TimelineEntry
   onTap: () => void
 }) {
@@ -1218,6 +1248,7 @@ function TimelineSessionHeader({
       listRowSeparator={entry.posts.length ? "hidden" : undefined}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
+      contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
     >
       <CoverImage
         game={entry.game}
@@ -1513,6 +1544,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
               {section.entries.flatMap((entry) => [
                 <TimelineSessionHeader
                   key={entry.key}
+                  ctx={ctx}
                   entry={entry}
                   onTap={() => ctx.openGameDetail(entry.game.id)}
                 />,
@@ -3861,7 +3893,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.9.4</Text>
+            <Text>0.9.5</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
