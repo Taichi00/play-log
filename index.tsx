@@ -1360,6 +1360,9 @@ type TimelineEntry = {
   activeTimer?: ActiveTimer
   // クリアイベント行（セッション見出しとは別行）
   cleared?: boolean
+  // 終了済みセッションのid（長押しメニューの削除対象。計測中・
+  // クリア行・単独投稿エントリではundefined）
+  sessionId?: string
   posts: Post[]
 }
 
@@ -1407,6 +1410,7 @@ function buildTimeline(data: PlayLogData): TimelineEntry[] {
       endedAt:
         session.endedAt ?? session.startedAt + session.durationSec * 1000,
       durationSec: session.durationSec,
+      sessionId: session.id,
       posts: sessionPosts(session.id),
     })
   }
@@ -1457,29 +1461,48 @@ function fmtDayHeading(ts: number, now: number): string {
     : `${d.getFullYear()}年${base}`
 }
 
-// フィード見出しの長押しメニュー。ゲームタブのgameContextMenuから
-// 削除を除いたもの。他ゲーム計測中は項目が無いのでメニュー自体を
-// 出さない（undefinedを返す）。
-function timelineHeaderContextMenu(ctx: Ctx, game: Game) {
+// フィード見出しの長押しメニュー。プレイ開始／プレイ中画面を開くに
+// 加え、終了済みセッションの見出しではセッション削除も出す（確認なしで
+// 即削除。投稿は既存のセッション削除と同じく残る）。他ゲーム計測中でも
+// 削除だけは出せるよう、項目が1つも無いときだけundefinedを返す。
+function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
+  const game = entry.game
   const data = ctx.dataObs.value
   const isActive = data.active?.gameId === game.id
-  if (!isActive && data.active) return undefined
+  const canStart = isActive || !data.active
+  const sessionId = entry.sessionId
+  if (!canStart && !sessionId) return undefined
   return {
     menuItems: (
       <Group>
-        {isActive ? (
+        {canStart ? (
+          isActive ? (
+            <Button
+              title="プレイ中画面を開く"
+              systemImage="play.circle"
+              action={ctx.openPlaying}
+            />
+          ) : (
+            <Button
+              title="プレイ開始"
+              systemImage="play.fill"
+              action={() => ctx.startTimer(game.id)}
+            />
+          )
+        ) : null}
+        {sessionId ? (
           <Button
-            title="プレイ中画面を開く"
-            systemImage="play.circle"
-            action={ctx.openPlaying}
+            title="セッションを削除"
+            systemImage="trash"
+            role="destructive"
+            action={() =>
+              ctx.update({
+                ...ctx.data,
+                sessions: ctx.data.sessions.filter((s) => s.id !== sessionId),
+              })
+            }
           />
-        ) : (
-          <Button
-            title="プレイ開始"
-            systemImage="play.fill"
-            action={() => ctx.startTimer(game.id)}
-          />
-        )}
+        ) : null}
       </Group>
     ),
   }
@@ -1545,7 +1568,7 @@ function TimelineSessionHeader({
       listRowBackground={timelineRowBackground(striped)}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
-      contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
+      contextMenu={timelineHeaderContextMenu(ctx, entry)}
     >
     <HStack
       alignment="center"
@@ -1648,7 +1671,7 @@ function TimelineClearRow({
       listRowBackground={timelineRowBackground(striped)}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
-      contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
+      contextMenu={timelineHeaderContextMenu(ctx, entry)}
     >
       <HStack
         alignment="center"
@@ -4748,7 +4771,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.20</Text>
+            <Text>0.12.21</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
