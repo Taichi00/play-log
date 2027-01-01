@@ -1626,8 +1626,11 @@ function PlayingSheet({
           : undefined
       }
     >
-      <List
-        listStyle="plain"
+      {/* 本体はListではなくVStack。投稿フォームをシート下端まで広げるため
+          frame maxHeight infinityで残り高さを埋める(List行は伸びない)。 */}
+      <VStack
+        spacing={0}
+        frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
         navigationTitle={paused ? "一時停止中" : "プレイ中"}
         navigationBarTitleDisplayMode="inline"
         presentationDetents={[0.4]}
@@ -1664,14 +1667,11 @@ function PlayingSheet({
           ),
         }}
       >
-        <Section>
           {/* 上部: ミニプレイヤーと同様の表示 */}
           <HStack
             spacing={12}
             frame={{ maxWidth: "infinity" }}
             padding={{ horizontal: 20, top: 20, bottom: 16 }}
-            listRowInsets={0}
-            listRowSeparator="hidden"
             opacity={contentOpacity}
             animation={fadeAnimation}
           >
@@ -1728,18 +1728,16 @@ function PlayingSheet({
           {/* 下部: 投稿フォーム。半透明背景で入力範囲を示す。
               axis="vertical"で改行可能にし、最大6行まで伸びる。
               送信ボタンはフォーム下部の専用行に右寄せで置く。 */}
-          <HStack
-            frame={{ maxWidth: "infinity" }}
+          <VStack
+            frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
             padding={{ horizontal: 20, top: 8, bottom: 20 }}
-            listRowInsets={0}
-            listRowSeparator="hidden"
             opacity={contentOpacity}
             animation={fadeAnimation}
           >
             <VStack
               alignment="leading"
               spacing={10}
-              frame={{ maxWidth: "infinity" }}
+              frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
               padding={{ horizontal: 14, vertical: 12 }}
               background="rgba(120,120,128,0.12)"
               clipShape={{ type: "rect", cornerRadius: 20 }}
@@ -1753,6 +1751,7 @@ function PlayingSheet({
                 axis="vertical"
                 lineLimit={{ min: 1, max: 6 }}
               />
+              <Spacer />
               {/* 投稿ボタン専用行（右寄せ）。アイコン＋「投稿」、
                   文字サイズは入力欄に合わせて17pt。 */}
               <HStack frame={{ maxWidth: "infinity" }}>
@@ -1795,9 +1794,8 @@ function PlayingSheet({
                 </HStack>
               </HStack>
             </VStack>
-          </HStack>
-        </Section>
-      </List>
+          </VStack>
+      </VStack>
     </NavigationStack>
   )
 }
@@ -3920,7 +3918,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.3</Text>
+            <Text>0.10.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
