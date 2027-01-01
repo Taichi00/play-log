@@ -6499,7 +6499,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.13</Text>
+            <Text>0.16.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
@@ -6511,13 +6511,44 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             <Text>{ctx.data.posts.length}件</Text>
           </LabeledContent>
         </Section>
+
+        <Section>
+          <Button
+            title="アプリを終了"
+            systemImage="power"
+            role="destructive"
+            action={() => {
+              void (async () => {
+                try {
+                  const ok = await Dialog.confirm({
+                    title: "アプリを終了しますか？",
+                    message: ctx.data.active
+                      ? "計測中のタイマーはそのまま継続し、次回起動時に続きから表示されます。"
+                      : "記録は保存済みです。",
+                    cancelLabel: "キャンセル",
+                    confirmLabel: "終了する",
+                  })
+                  if (ok) Script.exit()
+                } catch (e) {
+                  // ダイアログを出せない場合は何もしない。
+                }
+              })()
+            }}
+          />
+        </Section>
       </List>
     </NavigationStack>
   )
 }
 
 async function run() {
-  await Navigation.present(<App />)
+  // フルスクリーン表示（v0.16.0）。デフォルトのpageSheetだと
+  // 上部にシートの余白が残るため、アプリらしく全画面で出す。
+  // 閉じるジェスチャーは付けず、終了は設定画面のボタンから行う。
+  await Navigation.present({
+    element: <App />,
+    modalPresentationStyle: "fullScreen",
+  })
   Script.exit()
 }
 
