@@ -1212,7 +1212,11 @@ const MEDAL_IMAGE = (() => {
   }
 })()
 
-// メダル画像（縦長 187:256）。height指定で幅は比率から決める。
+// メダル画像（実体105x144、幅:高さ=0.729）。height指定で
+// 幅は比率から正確に決める（丸めると小さい表示で比率がずれる）。
+// scaleToFitはビュー自体を親コンテナに合わせて縮める修飾子で、
+// テキスト行の中では縦だけ圧縮されて潰れて見えたため使わず、
+// aspectRatio（contentMode:"fit"）で画像自体の比率を保つ（v0.12.16）。
 // 復元に失敗した環境では従来のトロフィーアイコンにフォールバック。
 // inline指定時はタイトル文字のベースラインに揃うよう
 // firstTextBaselineガイドを下端の少し上（リボン下部が
@@ -1227,7 +1231,7 @@ function MedalImage({
   height: number
   inline?: boolean
 }) {
-  const width = Math.round((height * 187) / 256)
+  const width = (height * 105) / 144
   const alignmentGuide = inline
     ? { alignment: "firstTextBaseline" as const, value: height - 3 }
     : undefined
@@ -1246,8 +1250,9 @@ function MedalImage({
     <Image
       image={MEDAL_IMAGE}
       resizable
-      scaleToFit
+      aspectRatio={{ value: 105 / 144, contentMode: "fit" }}
       frame={{ width, height }}
+      fixedSize={{ horizontal: true, vertical: true }}
       alignmentGuide={alignmentGuide}
     />
   )
@@ -4604,7 +4609,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.15</Text>
+            <Text>0.12.16</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
