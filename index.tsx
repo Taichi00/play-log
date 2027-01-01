@@ -1010,52 +1010,136 @@ function CoverImage({
 // 部分一致で色が付くよう、キーワードで判定する。
 function platformTheme(platform: string): { tint: string; fg: string } {
   const p = platform.toLowerCase()
-  // 世代・機種ごとに区別する。判定は具体的な機種を先に置く
-  // （Switch 2をSwitchより先、PS5をPS一般より先、等）。
+  // 全機種を色で判別できるよう、本体色・ブランドイメージに沿いつつ
+  // 近い色同士は明度・彩度・色相をずらして割り当てる。
+  // 判定は具体的な機種を先に置く（Switch 2→Switch、Wii U→Wii、
+  // 3DS→DS、GBA/GBC→GB、SFC→ファミコン、PS5→PS一般、Steam→PC等）。
+  // --- Nintendo ---
   if (/switch\s*2/.test(p)) {
     return { tint: "#1C1C1E", fg: "white" } // Switch 2: 本体の黒基調
   }
-  if (p.includes("switch") || p.includes("nintendo")) {
+  if (p.includes("switch")) {
     return { tint: "#E60012", fg: "white" } // Switch: 任天堂レッド
   }
+  if (p.includes("wii u") || p.includes("wiiu")) {
+    return { tint: "#0090C8", fg: "white" } // Wii U: ロゴの水色（PS4の青より明るいシアン寄り）
+  }
+  if (p.includes("wii")) {
+    return { tint: "#C7C7CC", fg: "black" } // Wii: 本体の白〜シルバー（PS5の白より濃いグレー）
+  }
+  if (p.includes("3ds")) {
+    return { tint: "#00838F", fg: "white" } // 3DS: アクアブルー系のティール
+  }
+  if (p.includes("nintendo ds") || /\bnds\b/.test(p) || /\bds\b/.test(p)) {
+    return { tint: "#7A7A80", fg: "white" } // DS: シルバーグレー（iOSより濃く、PCより明るく）
+  }
+  if (p.includes("gamecube") || p.includes("game cube")) {
+    return { tint: "#5B2D90", fg: "white" } // GameCube: 本体のインディゴパープル
+  }
+  if (p.includes("nintendo 64") || /\bn64\b/.test(p)) {
+    return { tint: "#2F3542", fg: "white" } // Nintendo 64: 本体のダークスレート（Switch 2の黒より青み）
+  }
+  if (p.includes("game boy advance") || /\bgba\b/.test(p)) {
+    return { tint: "#5B6ABF", fg: "white" } // GBA: グレイシアブルー系のペリウィンクル
+  }
+  if (p.includes("game boy color") || /\bgbc\b/.test(p)) {
+    return { tint: "#B03060", fg: "white" } // GBC: ベリー系のローズ
+  }
+  if (p.includes("game boy") || /\bgb\b/.test(p)) {
+    return { tint: "#8BAC0F", fg: "black" } // Game Boy: 液晶の黄緑（明るいので黒文字）
+  }
+  if (
+    p.includes("super famicom") ||
+    p.includes("super nintendo") ||
+    /\bsnes\b/.test(p) ||
+    /\bsfc\b/.test(p)
+  ) {
+    return { tint: "#9B7EB8", fg: "black" } // スーパーファミコン: 本体のラベンダーグレー
+  }
+  if (
+    p.includes("famicom") ||
+    p.includes("nintendo entertainment") ||
+    /\bnes\b/.test(p)
+  ) {
+    return { tint: "#7A1F2B", fg: "white" } // ファミコン/NES: 本体の暗い赤（Switchの赤より深く）
+  }
+  if (p.includes("nintendo")) {
+    return { tint: "#E60012", fg: "white" } // その他Nintendo系: 任天堂レッド
+  }
+  // --- PlayStation ---
   if (p.includes("playstation 5") || /\bps\s?5\b/.test(p)) {
     return { tint: "#E8E8ED", fg: "black" } // PS5: 本体の白基調（黒文字）
   }
-  if (
-    p.includes("ps vita") ||
-    p.includes("playstation vita") ||
-    p.includes("psp") ||
-    p.includes("playstation portable")
-  ) {
-    return { tint: "#3B2E7A", fg: "white" } // Vita/PSP: 濃い青紫
+  if (p.includes("playstation 4") || /\bps\s?4\b/.test(p)) {
+    return { tint: "#0070CC", fg: "white" } // PS4: PSブルー
   }
-  if (p.includes("playstation") || /\bps[0-9]/.test(p)) {
-    return { tint: "#0070CC", fg: "white" } // PS4等: PSブルー
+  if (p.includes("playstation 3") || /\bps\s?3\b/.test(p)) {
+    return { tint: "#1F2A44", fg: "white" } // PS3: 黒本体＋XMBの青み（Switch 2の黒と区別）
+  }
+  if (p.includes("playstation 2") || /\bps\s?2\b/.test(p)) {
+    return { tint: "#0A2A6B", fg: "white" } // PS2: ロゴの濃い青
+  }
+  if (p.includes("vita")) {
+    return { tint: "#3B2E7A", fg: "white" } // PS Vita: 濃い青紫
+  }
+  if (p.includes("playstation portable") || /\bpsp\b/.test(p)) {
+    return { tint: "#B8BCC4", fg: "black" } // PSP: 本体のシルバー（iOSより青み、黒文字）
+  }
+  if (p.includes("playstation") || /\bpsx?\b/.test(p)) {
+    return { tint: "#A89F91", fg: "black" } // 初代PS等: 本体のウォームグレー
+  }
+  // --- Xbox ---
+  if (p.includes("xbox series")) {
+    return { tint: "#107C10", fg: "white" } // Xbox Series X|S: Xboxグリーン
   }
   if (p.includes("xbox one")) {
     return { tint: "#0B4F0B", fg: "white" } // Xbox One: 濃い緑
   }
+  if (p.includes("xbox 360")) {
+    return { tint: "#84C447", fg: "black" } // Xbox 360: 明るいライムグリーン（黒文字）
+  }
   if (p.includes("xbox")) {
-    return { tint: "#107C10", fg: "white" } // Xbox Series等: Xboxグリーン
+    return { tint: "#14532D", fg: "white" } // 初代Xbox等: 深緑
+  }
+  // --- Sega ---
+  if (p.includes("dreamcast")) {
+    return { tint: "#E86A17", fg: "white" } // Dreamcast: うずまきロゴのオレンジ
+  }
+  if (p.includes("saturn")) {
+    return { tint: "#35477D", fg: "white" } // Sega Saturn: ネイビー
+  }
+  if (
+    p.includes("mega drive") ||
+    p.includes("genesis") ||
+    p.includes("game gear")
+  ) {
+    return { tint: "#8C2B2E", fg: "white" } // メガドライブ等: 黒本体＋赤アクセントの暗い赤茶
+  }
+  if (p.includes("sega")) {
+    return { tint: "#0060A9", fg: "white" } // その他Sega系: セガブルー
+  }
+  // --- その他 ---
+  if (p.includes("arcade")) {
+    return { tint: "#C2187A", fg: "white" } // Arcade: ネオンピンク
   }
   if (p.includes("steam")) {
-    return { tint: "#2A475E", fg: "white" } // Steamの濃紺（PC判定より先）
+    return { tint: "#1B2838", fg: "white" } // Steam: 濃紺（PC判定より先、Saturnより暗く）
   }
   if (p.includes("android")) {
     return { tint: "#3DDC84", fg: "black" } // Androidグリーン（明るいので黒文字、Xboxと明るさで区別）
   }
   if (p.includes("ios") || p.includes("iphone") || p.includes("ipad")) {
-    return { tint: "#AEAEB2", fg: "black" } // iOS: シルバーグレー（Switch 2の黒と区別、黒文字）
+    return { tint: "#AEAEB2", fg: "black" } // iOS: シルバーグレー（黒文字）
   }
   if (
-    p.includes("pc") ||
+    /\bpc\b/.test(p) ||
     p.includes("windows") ||
     p.includes("mac") ||
     p.includes("linux")
   ) {
-    return { tint: "#636366", fg: "white" }
+    return { tint: "#636366", fg: "white" } // PC: グレー
   }
-  return { tint: ACCENT, fg: "white" }
+  return { tint: "#8D6E63", fg: "white" } // その他・未知: ウォームブラウン（他機種と被らない中立色）
 }
 
 function PlatformBadge({ platform }: { platform: string }) {
@@ -4441,7 +4525,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.6</Text>
+            <Text>0.12.7</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
