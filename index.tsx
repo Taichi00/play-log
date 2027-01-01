@@ -2891,47 +2891,19 @@ function addGameSheet(
   }
 }
 
-// ---------- ルーレット（v0.19.0） ----------
+// ---------- ルーレット（v0.19.0、v0.19.1でシンプル化） ----------
 //
 // 対象は今表示されてるゲーム一覧（Appがスナップショットして渡す）。
-// 演出は横スクロール風: カバーを横一列に並べた帯をoffsetの
-// withAnimation（easeOut）で流し、減速して中央の枠に当選ゲームが
-// 止まる。ScrollView＋scrollToでも横流れ自体は可能だが、
-// スクロール速度・減速カーブの制御が橋渡し越しに不確実なため、
-// 速度を確実に決められるoffset方式にした（見た目は同じ横流れ）。
-// 帯は対象からランダムに36枚並べ（隣同士と、最後の2枚は当選と
-// 被らないようにする）、最後の1枚が当選ゲーム。
+// 演出はなしで、開いたら結果（当選カバー＋タイトル＋機種バッジ）を
+// そのまま表示する。「もう一回」で別のゲームを引き直す
+// （直前と同じゲームは避ける）。詳細はToolBarのアイコンボタンから。
 
-const ROULETTE_ITEM_WIDTH = 92
-const ROULETTE_ITEM_HEIGHT = 122
-const ROULETTE_SPACING = 12
-const ROULETTE_STEP = ROULETTE_ITEM_WIDTH + ROULETTE_SPACING
-const ROULETTE_STRIP_COUNT = 36
-// シートが開いてから流れ始めるまで0.4秒＋流れ2.3秒で、
-// 合計2.7秒ほどで決まる（長々引っ張らない）。
-const ROULETTE_SPIN_SEC = 2.3
-
-type RouletteSpin = { strip: Game[]; winner: Game }
-
-function buildRouletteSpin(pool: Game[]): RouletteSpin {
-  const winner = pool[Math.floor(Math.random() * pool.length)]
-  const strip: Game[] = []
-  for (let i = 0; i < ROULETTE_STRIP_COUNT - 1; i++) {
-    const prev = strip[strip.length - 1]
-    const nearEnd = i >= ROULETTE_STRIP_COUNT - 3
-    // 隣同士の重複と、最後の2枚への当選の混入を避けて候補を絞る。
-    // 対象が2本だけのときは両立しないので、当選回避を優先する。
-    let candidates = pool.filter(
-      (g) => g.id !== prev?.id && !(nearEnd && g.id === winner.id)
-    )
-    if (!candidates.length) {
-      candidates = pool.filter((g) => !(nearEnd && g.id === winner.id))
-    }
-    if (!candidates.length) candidates = pool
-    strip.push(candidates[Math.floor(Math.random() * candidates.length)])
-  }
-  strip.push(winner)
-  return { strip, winner }
+function pickRouletteWinner(pool: Game[], excludeId?: string): Game {
+  const candidates =
+    pool.length > 1 && excludeId
+      ? pool.filter((g) => g.id !== excludeId)
+      : pool
+  return candidates[Math.floor(Math.random() * candidates.length)]
 }
 
 function RouletteSheet({
@@ -2946,65 +2918,11 @@ function RouletteSheet({
   onOpenDetail: (gameId: string) => void
 }) {
   const data = useData(ctx)
-  const screenWidth =
-    typeof Device !== "undefined" && Device?.screen?.width
-      ? Device.screen.width
-      : 402
-  // 帯のindex番目のカバーが画面中央に来るoffset
-  const offsetForIndex = (index: number) =>
-    screenWidth / 2 - (index * ROULETTE_STEP + ROULETTE_ITEM_WIDTH / 2)
-  const [spin, setSpin] = useState<RouletteSpin | null>(() =>
-    pool.length >= 2 ? buildRouletteSpin(pool) : null
+  const [winner, setWinner] = useState<Game | null>(() =>
+    pool.length >= 2 ? pickRouletteWinner(pool) : null
   )
-  const [offsetX, setOffsetX] = useState(() => offsetForIndex(0))
-  const [spinning, setSpinning] = useState(true)
-  const [stripOpacity, setStripOpacity] = useState(1)
-  const timersRef = useRef<any[]>([])
 
-  const clearTimers = () => {
-    timersRef.current.forEach((t) => clearTimeout(t))
-    timersRef.current = []
-  }
-
-  const startSpin = (
-    next: RouletteSpin,
-    delayMs: number,
-    fadeReset = false
-  ) => {
-    clearTimers()
-    setSpin(next)
-    setSpinning(true)
-    setOffsetX(offsetForIndex(0))
-    if (fadeReset) setStripOpacity(0)
-    timersRef.current.push(
-      setTimeout(() => {
-        if (fadeReset) setStripOpacity(1)
-        withAnimation(Animation.easeOut(ROULETTE_SPIN_SEC), () => {
-          setOffsetX(offsetForIndex(next.strip.length - 1))
-        })
-        timersRef.current.push(
-          setTimeout(
-            () => setSpinning(false),
-            ROULETTE_SPIN_SEC * 1000 + 60
-          )
-        )
-      }, delayMs)
-    )
-  }
-
-  // 開くたびkeyで再マウントされるため、マウント時に1回回す。
-  useEffect(() => {
-    if (spin) startSpin(spin, 400)
-    return clearTimers
-    // 初回マウント時のみ
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  if (!spin) return <Text> </Text>
-  const winner = spin.winner
-  const stripWidth =
-    ROULETTE_STRIP_COUNT * ROULETTE_ITEM_WIDTH +
-    (ROULETTE_STRIP_COUNT - 1) * ROULETTE_SPACING
+  if (!winner) return <Text> </Text>
   const secondaryBg =
     ctx.scheme === "dark"
       ? "rgba(120,120,128,0.32)"
@@ -3023,113 +2941,44 @@ function RouletteSheet({
           cancellationAction: (
             <Button title="" systemImage="xmark" action={onClose} />
           ),
+          topBarTrailing: (
+            <Button
+              title=""
+              systemImage="info.circle"
+              action={() => onOpenDetail(winner.id)}
+            />
+          ),
         }}
       >
-        {/* カバーの帯。中央の枠に当選が止まる。 */}
-        <ZStack
-          alignment="leading"
-          frame={{
-            maxWidth: "infinity",
-            height: ROULETTE_ITEM_HEIGHT + 20,
-          }}
-          clipShape={{ type: "rect", cornerRadius: 0 }}
-          opacity={stripOpacity}
-          animation={{
-            animation: Animation.smooth({ duration: 0.25 }),
-            value: stripOpacity,
-          }}
-          padding={{ top: 16 }}
-        >
-          <HStack
-            spacing={ROULETTE_SPACING}
-            frame={{
-              width: stripWidth,
-              height: ROULETTE_ITEM_HEIGHT,
-              alignment: "leading",
-            }}
-            offset={{ x: offsetX, y: 0 }}
-          >
-            {spin.strip.map((game, i) => (
-              <ZStack
-                key={`${i}-${game.id}`}
-                opacity={
-                  spinning || i === spin.strip.length - 1 ? 1 : 0.4
-                }
-                animation={{
-                  animation: Animation.smooth({ duration: 0.3 }),
-                  value: spinning,
-                }}
-              >
-                <CoverImage
-                  game={game}
-                  width={ROULETTE_ITEM_WIDTH}
-                  height={ROULETTE_ITEM_HEIGHT}
-                  cornerRadius={10}
-                />
-              </ZStack>
-            ))}
-          </HStack>
-          <ZStack
-            frame={{
-              maxWidth: "infinity",
-              height: ROULETTE_ITEM_HEIGHT + 20,
-            }}
-          >
-            <RoundedRectangle
-              fill="clear"
-              stroke={{
-                shapeStyle: ACCENT,
-                strokeStyle: { lineWidth: 3 },
-              }}
-              frame={{
-                width: ROULETTE_ITEM_WIDTH + 10,
-                height: ROULETTE_ITEM_HEIGHT + 10,
-              }}
-              cornerRadius={14}
-            />
-          </ZStack>
-        </ZStack>
         <VStack
           spacing={14}
-          frame={{ maxWidth: "infinity" }}
-          padding={{ horizontal: 20, top: 18, bottom: 20 }}
+          frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+          padding={{ horizontal: 20, top: 20, bottom: 20 }}
         >
-          <VStack spacing={8} frame={{ height: 64 }}>
-            {spinning ? (
-              <Group>
-                <Text
-                  font={17}
-                  fontWeight="semibold"
-                  foregroundStyle="secondaryLabel"
-                >
-                  抽選中…
-                </Text>
-                <Text font={12} foregroundStyle="secondaryLabel">
-                  {`表示中の${pool.length}本から選んでいます`}
-                </Text>
-              </Group>
-            ) : (
-              <Group>
-                <Text
-                  font={20}
-                  fontWeight="bold"
-                  lineLimit={2}
-                  multilineTextAlignment="center"
-                >
-                  {winner.title}
-                </Text>
-                <PlatformBadge platform={winner.platform} />
-              </Group>
-            )}
+          <CoverImage
+            game={winner}
+            width={120}
+            height={160}
+            cornerRadius={12}
+          />
+          <VStack spacing={8}>
+            <Text
+              font={20}
+              fontWeight="bold"
+              lineLimit={2}
+              multilineTextAlignment="center"
+            >
+              {winner.title}
+            </Text>
+            <PlatformBadge platform={winner.platform} />
           </VStack>
-          <HStack spacing={10}>
+          <HStack spacing={12}>
             <PillButton
               title="プレイ開始"
               systemImage="play.fill"
-              compact
-              bg={spinning || data.active ? secondaryBg : ACCENT}
-              fg={spinning || data.active ? "secondaryLabel" : "white"}
-              disabled={spinning || !!data.active}
+              bg={data.active ? secondaryBg : ACCENT}
+              fg={data.active ? "secondaryLabel" : "white"}
+              disabled={!!data.active}
               action={() => {
                 onClose()
                 ctx.startTimer(winner.id)
@@ -3138,20 +2987,11 @@ function RouletteSheet({
             <PillButton
               title="もう一回"
               systemImage="arrow.clockwise"
-              compact
               bg={secondaryBg}
               fg="label"
-              disabled={spinning}
-              action={() => startSpin(buildRouletteSpin(pool), 160, true)}
-            />
-            <PillButton
-              title="詳細を見る"
-              systemImage="info.circle"
-              compact
-              bg={secondaryBg}
-              fg="label"
-              disabled={spinning}
-              action={() => onOpenDetail(winner.id)}
+              action={() =>
+                setWinner(pickRouletteWinner(pool, winner.id))
+              }
             />
           </HStack>
           <Text
@@ -3159,9 +2999,7 @@ function RouletteSheet({
             foregroundStyle="secondaryLabel"
             frame={{ height: 18 }}
           >
-            {!spinning && data.active
-              ? "計測中のためプレイ開始できません"
-              : " "}
+            {data.active ? "計測中のためプレイ開始できません" : " "}
           </Text>
         </VStack>
       </VStack>
@@ -6856,7 +6694,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.19.0"
+            value="0.19.1"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7125,7 +6963,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.19.0</Text>
+          <Text>0.19.1</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
