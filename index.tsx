@@ -3333,6 +3333,7 @@ function GameDetail({
               action={() => setShowEdit(true)}
             />
           </ToolbarItem>
+          <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
           <ToolbarItem placement="topBarTrailing">
             <Menu title="" systemImage="ellipsis">
               <Button
@@ -3500,7 +3501,7 @@ function GameDetail({
     >
       <Section>
         <VStack
-          spacing={12}
+          spacing={9}
           frame={{ maxWidth: "infinity" }}
           padding={{ top: 24, bottom: 8 }}
           listRowSeparator="hidden"
@@ -3515,7 +3516,6 @@ function GameDetail({
             shadow
             whiteOutline
           />
-          <Spacer frame={{ height: 6 }} />
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
@@ -5234,7 +5234,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.1</Text>
+            <Text>0.13.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
