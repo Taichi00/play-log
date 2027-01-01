@@ -1069,11 +1069,11 @@ function PostRow({
         ),
       }}
     >
-      <Text font={15} foregroundStyle={fg}>
+      <Text font={17} foregroundStyle={fg}>
         {post.text}
       </Text>
       {subMeta ? (
-        <Text font={12} foregroundStyle={fg2 ?? "secondaryLabel"}>
+        <Text font={13} foregroundStyle={fg2 ?? "secondaryLabel"}>
           {subMeta}
         </Text>
       ) : null}
@@ -1203,9 +1203,13 @@ function TimelineSessionHeader({
   return (
     <HStack
       alignment="center"
-      spacing={10}
+      spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      padding={{ vertical: 6, horizontal: 16 }}
+      padding={{
+        top: 14,
+        bottom: entry.posts.length ? 8 : 14,
+        horizontal: 20,
+      }}
       listRowInsets={0}
       // 投稿がぶら下がる場合は見出しと投稿の間の線を消し、
       // グループの区切りは最後の投稿行の下線で示す
@@ -1213,13 +1217,13 @@ function TimelineSessionHeader({
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
     >
-      <CoverImage game={entry.game} width={36} height={48} cornerRadius={9} />
-      <VStack alignment="leading" spacing={2}>
-        <Text font={15} fontWeight="semibold" lineLimit={1}>
+      <CoverImage game={entry.game} width={39} height={52} cornerRadius={9} />
+      <VStack alignment="leading" spacing={4}>
+        <Text font={17} fontWeight="semibold" lineLimit={1}>
           {entry.game.title}
         </Text>
         <Text
-          font={13}
+          font={14}
           lineLimit={1}
           foregroundStyle={
             entry.active && entry.paused
@@ -1238,6 +1242,13 @@ function TimelineSessionHeader({
           cornerRadius={4}
         />
       ) : null}
+      {/* タップでゲーム詳細へ飛べる手がかり */}
+      <Image
+        systemName="chevron.right"
+        font={13}
+        fontWeight="semibold"
+        foregroundStyle="tertiaryLabel"
+      />
     </HStack>
   )
 }
@@ -1264,9 +1275,13 @@ function TimelinePostRow({
   return (
     <HStack
       alignment="top"
-      spacing={10}
+      spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      padding={{ vertical: 4, horizontal: 16 }}
+      padding={{
+        top: 6,
+        bottom: isLast ? 14 : 8,
+        horizontal: 20,
+      }}
       listRowInsets={0}
       listRowSeparator={isLast ? undefined : "hidden"}
       contextMenu={{
@@ -1284,14 +1299,14 @@ function TimelinePostRow({
       }}
     >
       {/* 見出しのカバー分だけ字下げして、投稿がぶら下がって見えるように */}
-      <Spacer frame={{ width: 36 }} />
+      <Spacer frame={{ width: 39 }} />
       <VStack
         alignment="leading"
-        spacing={2}
+        spacing={4}
         frame={{ maxWidth: "infinity", alignment: "leading" }}
       >
-        <Text font={15}>{post.text}</Text>
-        <Text font={12} foregroundStyle="secondaryLabel">
+        <Text font={17}>{post.text}</Text>
+        <Text font={13} foregroundStyle="secondaryLabel">
           {subMeta}
         </Text>
       </VStack>
@@ -1318,19 +1333,10 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   const data = ctx.dataObs.value
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   const [draft, setDraft] = useState("")
-  // 最近遊んだゲームは最新1件だけ出し、「もっと表示」で5件に展開する。
-  const [recentExpanded, setRecentExpanded] = useState(false)
   const gameById = new Map(data.games.map((g) => [g.id, g]))
   const activeGame = data.active
     ? gameById.get(data.active.gameId)
     : undefined
-  const recentGames = [...data.games]
-    .sort(
-      (a, b) =>
-        (gameLastPlayedAt(data, b.id) || b.createdAt) -
-        (gameLastPlayedAt(data, a.id) || a.createdAt)
-    )
-    .slice(0, 5)
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
   const timeline = buildTimeline(data, ctx.now)
@@ -1397,9 +1403,9 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         <Section>
           <HStack
             alignment="bottom"
-            spacing={10}
+            spacing={12}
             frame={{ maxWidth: "infinity", alignment: "leading" }}
-            padding={{ vertical: 6, horizontal: 16 }}
+            padding={{ top: 14, bottom: 16, horizontal: 20 }}
             listRowInsets={0}
           >
             {activeGame ? (
@@ -1425,13 +1431,13 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
             )}
             <VStack
               alignment="leading"
-              spacing={2}
+              spacing={5}
               frame={{ maxWidth: "infinity", alignment: "leading" }}
             >
               {data.active && activeGame ? (
                 <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
                   <Text
-                    font={13}
+                    font={15}
                     fontWeight="semibold"
                     lineLimit={1}
                     truncationMode="tail"
@@ -1439,7 +1445,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                     {activeGame.title}
                   </Text>
                   <Text
-                    font={12}
+                    font={13}
                     lineLimit={1}
                     foregroundStyle={
                       isPaused(data.active)
@@ -1465,6 +1471,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                     : "プレイを開始すると投稿できます"
                 }
                 disabled={!data.active}
+                font={17}
                 axis="vertical"
                 lineLimit={{ min: 1, max: 6 }}
               />
@@ -1481,88 +1488,16 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
           </HStack>
         </Section>
 
-        {!data.active && recentGames.length ? (
-          <Section
-            header={
-              <Text
-                font={13}
-                fontWeight="semibold"
-                foregroundStyle="secondaryLabel"
-              >
-                最近遊んだゲームから開始
-              </Text>
-            }
-          >
-            {(recentExpanded ? recentGames : recentGames.slice(0, 1)).map(
-              (game) => (
-                <HStack
-                  key={game.id}
-                  spacing={10}
-                  frame={{ maxWidth: "infinity", alignment: "leading" }}
-                  padding={{ vertical: 5, horizontal: 16 }}
-                  listRowInsets={0}
-                  contentShape={{ type: "rect", cornerRadius: 0 }}
-                  onTapGesture={() => ctx.openGameDetail(game.id)}
-                >
-                  <CoverImage
-                    game={game}
-                    width={36}
-                    height={48}
-                    cornerRadius={9}
-                  />
-                  <VStack alignment="leading" spacing={2}>
-                    <Text font={15} fontWeight="semibold" lineLimit={1}>
-                      {game.title}
-                    </Text>
-                    <Text font={13} foregroundStyle="secondaryLabel">
-                      {platformDisplayName(game.platform)} ・ 累計
-                      {fmtDuration(gameTotalSec(data, game.id))}
-                    </Text>
-                  </VStack>
-                  <Spacer />
-                  <CircleIconButton
-                    systemImage="play.fill"
-                    action={() => ctx.startTimer(game.id)}
-                  />
-                </HStack>
-              )
-            )}
-            {recentGames.length > 1 ? (
-              <HStack
-                spacing={4}
-                frame={{ maxWidth: "infinity", alignment: "center" }}
-                padding={{ vertical: 5, horizontal: 16 }}
-                listRowInsets={0}
-                contentShape={{ type: "rect", cornerRadius: 0 }}
-                onTapGesture={() =>
-                  withAnimation(Animation.smooth({ duration: 0.35 }), () =>
-                    setRecentExpanded((expanded) => !expanded)
-                  )
-                }
-              >
-                <Text font={14} fontWeight="semibold" foregroundStyle={ACCENT}>
-                  {recentExpanded ? "閉じる" : "もっと表示"}
-                </Text>
-                <Image
-                  systemName={recentExpanded ? "chevron.up" : "chevron.down"}
-                  font={12}
-                  fontWeight="semibold"
-                  foregroundStyle={ACCENT}
-                />
-              </HStack>
-            ) : null}
-          </Section>
-        ) : null}
-
         {daySections.length ? (
           daySections.map((section) => (
             <Section
               key={section.key}
               header={
                 <Text
-                  font={13}
+                  font={15}
                   fontWeight="semibold"
                   foregroundStyle="secondaryLabel"
+                  padding={{ top: 14, bottom: 2, horizontal: 20 }}
                 >
                   {section.title}
                 </Text>
@@ -1589,8 +1524,9 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         ) : (
           <Section>
             <Text
+              font={16}
               foregroundStyle="secondaryLabel"
-              padding={{ vertical: 5, horizontal: 16 }}
+              padding={{ vertical: 16, horizontal: 20 }}
               listRowInsets={0}
             >
               まだ記録がありません。ゲームを始めて、思ったことを残してみよう。
@@ -3913,7 +3849,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.9.0</Text>
+            <Text>0.9.2</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
