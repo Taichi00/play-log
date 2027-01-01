@@ -6005,89 +6005,6 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               </Text>
             </VStack>
           </HStack>
-          {/* 積みゲー本数と推移（v0.15.0、クリア率ゲージと
-              クリア率推移はv0.15.5でオミット）。未クリア・
-              休眠してない・対象外でないゲームの数。登録で増え、
-              クリアと休眠開始で減り、休眠解除で戻る。推移は
-              半透明グラデーションで塗りつぶした折れ線
-              （AreaPlot＋LinePlotの
-              重ね描き）で期間切替に追従し、月・年は未来分も
-              含めて全体を表示する（未来は現在値のまま横ばい）。
-              本数は期間に追従しない現在値。 */}
-          {ctx.data.games.length > 0 ? (
-            <VStack
-              alignment="leading"
-              spacing={8}
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
-              padding={{ top: 8, bottom: 4 }}
-              listRowSeparator="hidden"
-            >
-              <HStack spacing={8}>
-                <Image
-                  systemName="books.vertical.fill"
-                  font={17}
-                  foregroundStyle={ACCENT}
-                />
-                <Text fontWeight="semibold">積みゲー本数</Text>
-                <Spacer />
-                <Text font={28} fontWeight="bold">
-                  {stats.backlogCount}本
-                </Text>
-              </HStack>
-              <Chart
-                frame={{ height: 140 }}
-                chartLegend="hidden"
-                chartXAxis="hidden"
-                chartXScale={{
-                  domain: { from: 0, to: backlogLastIndex },
-                  type: "linear",
-                }}
-                chartYScale={{
-                  domain: {
-                    from: 0,
-                    to: Math.max(1, ...backlogValues),
-                  },
-                  type: "linear",
-                }}
-              >
-                <AreaPlot
-                  x="index"
-                  yStart="zero"
-                  yEnd="count"
-                  domain={[0, backlogLastIndex]}
-                  fn={(x: number) => ({
-                    yStart: 0,
-                    yEnd: backlogFn(x),
-                  })}
-                  foregroundStyle={["rgba(108,92,231,0.35)", "rgba(108,92,231,0.04)"]}
-                />
-                <LinePlot
-                  x="index"
-                  y="count"
-                  domain={[0, backlogLastIndex]}
-                  fn={backlogFn}
-                  foregroundStyle={ACCENT}
-                  lineStyle={{ lineWidth: 2.5 }}
-                />
-              </Chart>
-              {/* X軸ラベル行（インデックス→日付ラベル）。
-                  右側はY軸ラベルの幅ぶん空けてプロット端に寄せる。 */}
-              <HStack
-                spacing={0}
-                frame={{ maxWidth: "infinity" }}
-                padding={{ trailing: 28 }}
-              >
-                {backlogLabels.map(({ label, index }, i) => (
-                  <Group key={index}>
-                    {i > 0 ? <Spacer /> : null}
-                    <Text font={11} foregroundStyle="secondaryLabel">
-                      {label}
-                    </Text>
-                  </Group>
-                ))}
-              </HStack>
-            </VStack>
-          ) : null}
         </Section>
 
         <Section
@@ -6232,6 +6149,92 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
           ) : (
             <Text foregroundStyle="secondaryLabel">記録がありません。</Text>
           )}
+        </Section>
+
+        <Section>
+          {/* 積みゲー本数と推移（v0.15.0、クリア率ゲージと
+              クリア率推移はv0.15.5でオミット）。未クリア・
+              休眠してない・対象外でないゲームの数。登録で増え、
+              クリアと休眠開始で減り、休眠解除で戻る。推移は
+              半透明グラデーションで塗りつぶした折れ線
+              （AreaPlot＋LinePlotの
+              重ね描き）で期間切替に追従し、月・年は未来分も
+              含めて全体を表示する（未来は現在値のまま横ばい）。
+              本数は期間に追従しない現在値。 */}
+          {ctx.data.games.length > 0 ? (
+            <VStack
+              alignment="leading"
+              spacing={8}
+              frame={{ maxWidth: "infinity", alignment: "leading" }}
+              padding={{ top: 8, bottom: 4 }}
+              listRowSeparator="hidden"
+            >
+              <HStack spacing={8}>
+                <Image
+                  systemName="books.vertical.fill"
+                  font={17}
+                  foregroundStyle={ACCENT}
+                />
+                <Text fontWeight="semibold">積みゲー本数</Text>
+                <Spacer />
+                <Text font={28} fontWeight="bold">
+                  {stats.backlogCount}本
+                </Text>
+              </HStack>
+              <Chart
+                frame={{ height: 140 }}
+                chartLegend="hidden"
+                chartXAxis="hidden"
+                chartXScale={{
+                  domain: { from: 0, to: backlogLastIndex },
+                  type: "linear",
+                }}
+                chartYScale={{
+                  domain: {
+                    from: 0,
+                    to: Math.max(1, ...backlogValues),
+                  },
+                  type: "linear",
+                }}
+              >
+                <AreaPlot
+                  x="index"
+                  yStart="zero"
+                  yEnd="count"
+                  domain={[0, backlogLastIndex]}
+                  fn={(x: number) => ({
+                    yStart: 0,
+                    yEnd: backlogFn(x),
+                  })}
+                  foregroundStyle={["rgba(108,92,231,0.35)", "rgba(108,92,231,0.04)"]}
+                />
+                <LinePlot
+                  x="index"
+                  y="count"
+                  domain={[0, backlogLastIndex]}
+                  fn={backlogFn}
+                  foregroundStyle={ACCENT}
+                  lineStyle={{ lineWidth: 2.5 }}
+                />
+              </Chart>
+              {/* X軸ラベル行（インデックス→日付ラベル）。
+                  右側はY軸ラベルの幅ぶん空けてプロット端に寄せる。 */}
+              <HStack
+                spacing={0}
+                frame={{ maxWidth: "infinity" }}
+                padding={{ trailing: 28 }}
+              >
+                {backlogLabels.map(({ label, index }, i) => (
+                  <Group key={index}>
+                    {i > 0 ? <Spacer /> : null}
+                    <Text font={11} foregroundStyle="secondaryLabel">
+                      {label}
+                    </Text>
+                  </Group>
+                ))}
+              </HStack>
+            </VStack>
+          ) : null}
         </Section>
       </List>
     </NavigationStack>
@@ -6496,7 +6499,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.12</Text>
+            <Text>0.15.13</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
