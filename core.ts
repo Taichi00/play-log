@@ -970,13 +970,23 @@ export function periodRange(
     return { from: from.getTime(), to: now }
   }
   if (period === "month") {
+    // Last 30 days including today (v0.15.8), not calendar month.
     return {
-      from: new Date(d.getFullYear(), d.getMonth(), 1).getTime(),
+      from: new Date(
+        d.getFullYear(),
+        d.getMonth(),
+        d.getDate() - 29
+      ).getTime(),
       to: now,
     }
   }
   if (period === "year") {
-    return { from: new Date(d.getFullYear(), 0, 1).getTime(), to: now }
+    // Last 12 months including the current month (v0.15.8),
+    // not calendar year.
+    return {
+      from: new Date(d.getFullYear(), d.getMonth() - 11, 1).getTime(),
+      to: now,
+    }
   }
   return { from: 0, to: now }
 }
@@ -1003,10 +1013,10 @@ export type Stats = {
   // on its registration date, leaves on its clear date or
   // 休眠開始, and rejoins on 休眠解除. Date-unknown clears count
   // as cleared from the start (never in the backlog), and
-  // excludeFromClearRate games never count. Month/year include
-  // future buckets too (v0.15.5: the whole month/year is shown),
-  // held flat at the current count. startAt/endAt let the UI
-  // plot on a date axis so the line reaches both chart edges.
+  // excludeFromClearRate games never count. Buckets follow the
+  // selected period (v0.15.8: month = last 30 days, year = last
+  // 12 months). startAt/endAt are kept for possible future use;
+  // the UI plots on a category axis (date axis crashed, v0.15.7).
   backlogTrend: {
     label: string
     count: number
@@ -1053,10 +1063,9 @@ export function computeStats(
     })
   )
 
-  // Daily buckets: last 7 days for week, every day of the month for
-  // month (future days stay 0 so the whole month is always shown),
-  // all 12 months of the year for year, last 12 months for all
-  // (v0.14.0: month/year show the full span, not just elapsed part).
+  // Daily buckets: last 7 days for week, last 30 days for month,
+  // last 12 months for year, last 12 months for all
+  // (v0.15.8: month/year are trailing windows, not calendar spans).
   const daily: Stats["daily"] = []
   type BucketSpec = {
     key: string
@@ -1100,20 +1109,15 @@ export function computeStats(
     }
     bucket(dayKey, labels)
   } else if (period === "month") {
-    const d0 = new Date(now)
-    const daysInMonth = new Date(
-      d0.getFullYear(),
-      d0.getMonth() + 1,
-      0
-    ).getDate()
     const labels = []
-    for (let day = 1; day <= daysInMonth; day++) {
-      const d = new Date(d0.getFullYear(), d0.getMonth(), day)
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date(now - i * 86400000)
+      const start = new Date(d.getFullYear(), d.getMonth(), d.getDate())
       labels.push({
         key: dayKey(d),
-        label: `${day}`,
-        startAt: d.getTime(),
-        endAt: d.getTime() + 86400000 - 1,
+        label: `${d.getMonth() + 1}/${d.getDate()}`,
+        startAt: start.getTime(),
+        endAt: start.getTime() + 86400000 - 1,
       })
     }
     bucket(dayKey, labels)
@@ -1121,13 +1125,14 @@ export function computeStats(
     const monthKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}`
     const labels = []
     const d0 = new Date(now)
-    for (let month = 0; month < 12; month++) {
-      const d = new Date(d0.getFullYear(), month, 1)
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(d0.getFullYear(), d0.getMonth() - i, 1)
       labels.push({
         key: monthKey(d),
-        label: `${month + 1}月`,
+        label: `${d.getMonth() + 1}月`,
         startAt: d.getTime(),
-        endAt: new Date(d.getFullYear(), month + 1, 1).getTime() - 1,
+        endAt:
+          new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() - 1,
       })
     }
     bucket(monthKey, labels)
@@ -1178,8 +1183,8 @@ export function computeStats(
     return count
   }
   const backlogCount = backlogAt(now)
-  // Future buckets (rest of the month/year) stay at the current
-  // count so the whole span is drawn flat (v0.15.5).
+  // Each bucket shows the backlog state at its end (clamped to
+  // now for the current day/month).
   const backlogTrend = bucketSpecs.map((spec) => ({
     label: spec.label,
     count: backlogAt(Math.min(spec.endAt, now)),

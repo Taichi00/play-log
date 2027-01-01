@@ -6015,8 +6015,10 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               {period === "week"
                 ? "直近7日"
                 : period === "month"
-                  ? "今月の日別"
-                  : "月別"}
+                  ? "直近30日"
+                  : period === "year"
+                    ? "直近1年"
+                    : "月別"}
             </Text>
           }
         >
@@ -6382,7 +6384,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.7</Text>
+            <Text>0.15.8</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
