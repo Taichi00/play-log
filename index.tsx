@@ -117,6 +117,9 @@ declare const Storage: any
 
 const ACCENT = "#6C5CE7"
 
+// リスト行カバーの共通サイズ（ゲームタブ／フィードで統一）
+const LIST_COVER = { width: 44, height: 58, cornerRadius: 8 }
+
 // リスト末尾がミニプレイヤーに隠れないための下部余白
 function miniPlayerInset(active: boolean) {
   return active
@@ -1185,14 +1188,13 @@ function TimelineSessionHeader({
   entry: TimelineEntry
   onTap: () => void
 }) {
+  // プラットフォームはPlatformBadgeで出すので、metaには含めない
   const meta = entry.active
     ? [
-        platformDisplayName(entry.game.platform),
         entry.paused ? "一時停止中" : "プレイ中",
         fmtClock(entry.elapsedSec ?? 0),
       ].join(" ・ ")
     : [
-        platformDisplayName(entry.game.platform),
         entry.endedAt
           ? `${fmtTime(entry.startedAt)}〜${fmtTime(entry.endedAt)}`
           : fmtTime(entry.startedAt),
@@ -1217,22 +1219,30 @@ function TimelineSessionHeader({
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
     >
-      <CoverImage game={entry.game} width={39} height={52} cornerRadius={9} />
+      <CoverImage
+        game={entry.game}
+        width={LIST_COVER.width}
+        height={LIST_COVER.height}
+        cornerRadius={LIST_COVER.cornerRadius}
+      />
       <VStack alignment="leading" spacing={4}>
         <Text font={17} fontWeight="semibold" lineLimit={1}>
           {entry.game.title}
         </Text>
-        <Text
-          font={14}
-          lineLimit={1}
-          foregroundStyle={
-            entry.active && entry.paused
-              ? "systemOrange"
-              : "secondaryLabel"
-          }
-        >
-          {meta}
-        </Text>
+        <HStack spacing={6}>
+          <PlatformBadge platform={entry.game.platform} />
+          <Text
+            font={14}
+            lineLimit={1}
+            foregroundStyle={
+              entry.active && entry.paused
+                ? "systemOrange"
+                : "secondaryLabel"
+            }
+          >
+            {meta}
+          </Text>
+        </HStack>
       </VStack>
       <Spacer />
       {entry.active ? (
@@ -1299,7 +1309,7 @@ function TimelinePostRow({
       }}
     >
       {/* 見出しのカバー分だけ字下げして、投稿がぶら下がって見えるように */}
-      <Spacer frame={{ width: 39 }} />
+      <Spacer frame={{ width: LIST_COVER.width }} />
       <VStack
         alignment="leading"
         spacing={4}
@@ -1411,20 +1421,23 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
             {activeGame ? (
               <CoverImage
                 game={activeGame}
-                width={30}
-                height={40}
-                cornerRadius={7}
+                width={LIST_COVER.width}
+                height={LIST_COVER.height}
+                cornerRadius={LIST_COVER.cornerRadius}
               />
             ) : (
-              <ZStack frame={{ width: 30, height: 40 }}>
+              <ZStack frame={{ width: LIST_COVER.width, height: LIST_COVER.height }}>
                 <RoundedRectangle
                   fill="systemGray5"
-                  frame={{ width: 30, height: 40 }}
-                  cornerRadius={7}
+                  frame={{
+                    width: LIST_COVER.width,
+                    height: LIST_COVER.height,
+                  }}
+                  cornerRadius={LIST_COVER.cornerRadius}
                 />
                 <Image
                   systemName="gamecontroller.fill"
-                  font={14}
+                  font={18}
                   foregroundStyle="secondaryLabel"
                 />
               </ZStack>
@@ -1444,6 +1457,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                   >
                     {activeGame.title}
                   </Text>
+                  <PlatformBadge platform={activeGame.platform} />
                   <Text
                     font={13}
                     lineLimit={1}
@@ -1951,7 +1965,12 @@ function GameRow({
             namespace ? { id: game.id, namespace } : undefined
           }
         >
-          <CoverImage game={game} width={44} height={58} />
+          <CoverImage
+            game={game}
+            width={LIST_COVER.width}
+            height={LIST_COVER.height}
+            cornerRadius={LIST_COVER.cornerRadius}
+          />
         </ZStack>
         <VStack alignment="leading" spacing={4}>
           <Text fontWeight="semibold" lineLimit={2}>
@@ -3849,7 +3868,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.9.2</Text>
+            <Text>0.9.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
