@@ -5660,51 +5660,19 @@ function gameColor(game: Game): string {
 // 再試行して重くならないよう、キー単位で一度だけ試す）。
 const coverColorAttempted = new Set<string>()
 
-// 積みゲー推移の単調三次補間（Fritsch–Carlson）。バケットの
-// インデックス x=0..n-1 に対する本数を返し、行き過ぎ（overshoot）
-// なく滑らかにつなぐ。LinePlot/AreaPlotのfnから呼ばれるので、
-// 傾きは事前に計算して閉じ込め、fn本体は軽く保つ。
-function monotoneInterpolator(values: number[]): (x: number) => number {
+// 積みゲー推移の線形補間（折れ線）。バケットのインデックス
+// x=0..n-1 に対する本数を返し、点と点を直線でつなぐ。
+// LinePlot/AreaPlotのfnから呼ばれるので本体は軽く保つ。
+function linearInterpolator(values: number[]): (x: number) => number {
   const n = values.length
   if (n === 0) return () => 0
   if (n === 1) return () => values[0]
-  const slopes: number[] = []
-  for (let i = 0; i < n - 1; i++) slopes.push(values[i + 1] - values[i])
-  const tangents: number[] = [slopes[0]]
-  for (let i = 1; i < n - 1; i++) {
-    tangents.push(
-      slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2
-    )
-  }
-  tangents.push(slopes[n - 2])
-  for (let i = 0; i < n - 1; i++) {
-    if (slopes[i] === 0) {
-      tangents[i] = 0
-      tangents[i + 1] = 0
-    } else {
-      const a = tangents[i] / slopes[i]
-      const b = tangents[i + 1] / slopes[i]
-      const s = a * a + b * b
-      if (s > 9) {
-        const t = 3 / Math.sqrt(s)
-        tangents[i] = t * a * slopes[i]
-        tangents[i + 1] = t * b * slopes[i]
-      }
-    }
-  }
   return (x: number) => {
     if (!Number.isFinite(x)) return 0
     const clamped = Math.min(n - 1, Math.max(0, x))
     const i = Math.min(n - 2, Math.floor(clamped))
     const t = clamped - i
-    const t2 = t * t
-    const t3 = t2 * t
-    const y =
-      (2 * t3 - 3 * t2 + 1) * values[i] +
-      (t3 - 2 * t2 + t) * tangents[i] +
-      (-2 * t3 + 3 * t2) * values[i + 1] +
-      (t3 - t2) * tangents[i + 1]
-    return Math.max(0, y)
+    return Math.max(0, values[i] + (values[i + 1] - values[i]) * t)
   }
 }
 
@@ -5876,11 +5844,12 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   // では左右に半バケット余白が残って線が端に届かなかった。
   // v0.15.9では数値軸にする: バケットのインデックス0..n-1を
   // Xドメインに固定し、公式ドキュメントにある数値ドメインの
-  // LinePlot/AreaPlot（iOS 18+）で描く。Date・グラデーション
-  // 配列は使わない。X軸ラベルは数値→日付文字列の対応付けが
+  // LinePlot/AreaPlot（iOS 18+）で描く。Dateは使わない。
+  // 折れ線（線形補間）＋グラデーション塗り（v0.15.10）。
+  // X軸ラベルは数値→日付文字列の対応付けが
   // 軸設定ではできないため、軸を隠して自前のラベル行を下に置く。
   const backlogValues = stats.backlogTrend.map((d) => d.count)
-  const backlogFn = monotoneInterpolator(backlogValues)
+  const backlogFn = linearInterpolator(backlogValues)
   const backlogLastIndex = Math.max(1, backlogValues.length - 1)
   // ラベル間引き: 週7点は全部、年12点は2つおき、月30点は
   // 6つおき＋最終点。最初と最後は必ず表示する。
@@ -6004,7 +5973,8 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               クリア率推移はv0.15.5でオミット）。未クリア・
               休眠してない・対象外でないゲームの数。登録で増え、
               クリアと休眠開始で減り、休眠解除で戻る。推移は
-              半透明で塗りつぶした曲線（AreaPlot＋LinePlotの
+              半透明グラデーションで塗りつぶした折れ線
+              （AreaPlot＋LinePlotの
               重ね描き）で期間切替に追従し、月・年は未来分も
               含めて全体を表示する（未来は現在値のまま横ばい）。
               本数は期間に追従しない現在値。 */}
@@ -6053,7 +6023,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
                     yStart: 0,
                     yEnd: backlogFn(x),
                   })}
-                  foregroundStyle="rgba(108,92,231,0.22)"
+                  foregroundStyle={["rgba(108,92,231,0.35)", "rgba(108,92,231,0.04)"]}
                 />
                 <LinePlot
                   x="index"
@@ -6459,7 +6429,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.9</Text>
+            <Text>0.15.10</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
