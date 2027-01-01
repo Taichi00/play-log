@@ -176,7 +176,7 @@ function miniPlayerInset(active: boolean) {
 // 選択モード中は下ToolBarが安全領域を取るためスペーサー不要。
 function gamesBottomInset(active: boolean, selecting = false, fab = false) {
   if (selecting) return undefined
-  const height = active ? 150 : fab ? 76 : 0
+  const height = active ? 138 : fab ? 76 : 0
   return height
     ? {
         bottom: {
@@ -970,7 +970,7 @@ function App() {
             // ミニプレイヤーを浮かせて重ならないようにする。
             // selection.valueはJSX内で読むことでタブ切替に追従する。
             padding={{
-              bottom: selection.value === "games" ? 140 : 60,
+              bottom: selection.value === "games" ? 128 : 60,
               horizontal: 12,
             }}
             animation={{
@@ -1005,24 +1005,24 @@ function App() {
             "game:"
           ) ? (
             <HStack
-              padding={{ bottom: 76, leading: 16, trailing: 20 }}
+              padding={{ bottom: 76, leading: 16, trailing: 22 }}
               frame={{ maxWidth: "infinity" }}
             >
               <Spacer />
               <ZStack
-                frame={{ width: 56, height: 56 }}
+                frame={{ width: 44, height: 44 }}
                 glassEffect={{
-                  glass: UIGlass.regular().interactive().tint(ACCENT),
-                  shape: { type: "rect", cornerRadius: 28 },
+                  glass: UIGlass.regular().interactive(),
+                  shape: { type: "rect", cornerRadius: 22 },
                 }}
-                contentShape={{ type: "rect", cornerRadius: 28 }}
+                contentShape={{ type: "rect", cornerRadius: 22 }}
                 onTapGesture={() => setShowAddGame(true)}
               >
                 <Image
                   systemName="plus"
-                  font={22}
+                  font={18}
                   fontWeight="semibold"
-                  foregroundStyle="white"
+                  foregroundStyle="label"
                 />
               </ZStack>
             </HStack>
@@ -6476,7 +6476,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.3</Text>
+            <Text>0.15.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
