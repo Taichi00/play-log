@@ -394,7 +394,7 @@ type Ctx = {
 
 function App() {
   const systemScheme = useColorScheme()
-  const selection = useObservable<string>("feed")
+  const selection = useObservable<string>("games")
   // ゲームタブのナビゲーションpath（初期表示は「すべてのゲーム」）。
   const gamesPath = useObservable<string[]>(["all"])
   const [data, setData] = useState<PlayLogData>(emptyData())
@@ -6388,7 +6388,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.17.0"
+            value="0.17.1"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -6657,7 +6657,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.17.0</Text>
+          <Text>0.17.1</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
