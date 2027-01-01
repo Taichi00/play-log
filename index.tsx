@@ -1136,7 +1136,7 @@ function buildTimeline(data: PlayLogData, now: number): TimelineEntry[] {
   }
   const sessionPosts = (sessionId: string) =>
     [...(postsBySession.get(sessionId) ?? [])].sort(
-      (a, b) => a.createdAt - b.createdAt
+      (a, b) => b.createdAt - a.createdAt
     )
 
   const entries: TimelineEntry[] = []
@@ -1508,7 +1508,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                 padding={{ top: 14, bottom: 2, horizontal: 20 }}
                 listRowInsets={0}
                 listRowSeparator="hidden"
-                listRowBackground={timelineRowBackground(false)}
+                listRowBackground={<Rectangle fill="systemGray5" />}
               >
                 {section.title}
               </Text>
@@ -3976,7 +3976,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.8</Text>
+            <Text>0.10.9</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
