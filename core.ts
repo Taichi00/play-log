@@ -35,6 +35,9 @@ export type Game = {
   timeToBeat?: TimeToBeat | null
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
+  // Clear record (v0.11.0): one per game, epoch ms. undefined = not
+  // cleared (or not recorded). No status management beyond this.
+  clearedAt?: number
   createdAt: number
 }
 
@@ -43,8 +46,12 @@ export type Session = {
   gameId: string
   startedAt: number // epoch ms
   endedAt?: number
+  // Adjustment sessions (source "adjustment", v0.11.0) may be negative:
+  // they exist only to move the game's cumulative total to a target
+  // value (e.g. play time from before using PlayLog). Deleting one
+  // restores the previous total.
   durationSec: number
-  source: "timer" | "manual"
+  source: "timer" | "manual" | "adjustment"
 }
 
 export type Post = {
@@ -246,6 +253,18 @@ function sanitize(raw: any): PlayLogData {
     data.games = raw.games
       .filter((g: any) => g && g.id && g.title && g.platform)
       .map((g: any) => {
+        // Validate clearedAt: only a positive finite epoch ms survives.
+        if (
+          g.clearedAt !== undefined &&
+          !(
+            typeof g.clearedAt === "number" &&
+            Number.isFinite(g.clearedAt) &&
+            g.clearedAt > 0
+          )
+        ) {
+          const { clearedAt, ...rest } = g
+          g = rest
+        }
         // Validate timeToBeat so a hand-edited / old backup can't put
         // junk into the detail screen. Invalid shapes become undefined
         // (= not fetched) so the backfill can fetch a clean value.
@@ -273,10 +292,23 @@ function sanitize(raw: any): PlayLogData {
       })
   }
   if (Array.isArray(raw.sessions)) {
-    data.sessions = raw.sessions.filter(
-      (s: any) =>
-        s && s.id && s.gameId && typeof s.durationSec === "number"
-    )
+    data.sessions = raw.sessions
+      .filter(
+        (s: any) =>
+          s &&
+          s.id &&
+          s.gameId &&
+          typeof s.durationSec === "number" &&
+          Number.isFinite(s.durationSec) &&
+          typeof s.startedAt === "number" &&
+          Number.isFinite(s.startedAt)
+      )
+      .map((s: any) => {
+        // Unknown sources fall back to "manual". Adjustment sessions
+        // keep their (possibly negative) duration as-is.
+        if (["timer", "manual", "adjustment"].includes(s.source)) return s
+        return { ...s, source: "manual" }
+      })
   }
   if (Array.isArray(raw.posts)) {
     data.posts = raw.posts.filter(
@@ -437,6 +469,12 @@ export function fmtDuration(sec: number): string {
   return rm ? `${h}時間${rm}分` : `${h}時間`
 }
 
+// Signed duration for adjustment sessions: +12時間30分 / -30分
+export function fmtSignedDuration(sec: number): string {
+  if (sec === 0) return "±0分"
+  return `${sec > 0 ? "+" : "-"}${fmtDuration(Math.abs(sec))}`
+}
+
 // Estimated clear time, rounded coarsely since it is an estimate:
 // 約45分 / 約2.5時間 / 約38時間
 export function fmtTimeToBeat(sec: number): string {
@@ -489,9 +527,41 @@ export function gameLastPlayedAt(
   gameId: string
 ): number | null {
   if (data.active && data.active.gameId === gameId) return Date.now()
-  const list = data.sessions.filter((s) => s.gameId === gameId)
+  // Adjustment sessions are bookkeeping, not play: they must not count
+  // as "last played".
+  const list = data.sessions.filter(
+    (s) => s.gameId === gameId && s.source !== "adjustment"
+  )
   if (!list.length) return null
   return Math.max(...list.map((s) => s.startedAt))
+}
+
+// Cumulative play time up to the clear moment: normal sessions that
+// started at or before clearedAt, plus all adjustment sessions
+// (adjustments represent pre-PlayLog time, so they count even when
+// entered after the clear was recorded). A running timer counts only
+// the part before clearedAt.
+export function gameClearedTotalSec(
+  data: PlayLogData,
+  game: Game,
+  now: number
+): number {
+  if (!game.clearedAt) return 0
+  let total = 0
+  for (const s of data.sessions) {
+    if (s.gameId !== game.id) continue
+    if (s.source === "adjustment" || s.startedAt <= game.clearedAt) {
+      total += s.durationSec
+    }
+  }
+  if (
+    data.active &&
+    data.active.gameId === game.id &&
+    data.active.startedAt <= game.clearedAt
+  ) {
+    total += activeElapsedSec(data.active, Math.min(now, game.clearedAt))
+  }
+  return total
 }
 
 // ---------- genres ----------
@@ -538,8 +608,12 @@ export function sortGames(
   const totalSec = new Map<string, number>()
   const lastPlayedAt = new Map<string, number>()
   for (const s of data.sessions) {
+    // Totals include adjustments; "last played" does not.
     totalSec.set(s.gameId, (totalSec.get(s.gameId) || 0) + s.durationSec)
-    if (s.startedAt > (lastPlayedAt.get(s.gameId) || 0)) {
+    if (
+      s.source !== "adjustment" &&
+      s.startedAt > (lastPlayedAt.get(s.gameId) || 0)
+    ) {
       lastPlayedAt.set(s.gameId, s.startedAt)
     }
   }
@@ -618,6 +692,8 @@ export type Stats = {
   sessionCount: number
   avgSessionSec: number
   longestSessionSec: number
+  // Games whose clearedAt falls in the selected period.
+  clearedCount: number
   daily: { label: string; sec: number }[]
   ranking: { game: Game; sec: number }[]
   platforms: { platform: string; sec: number; ratio: number }[]
@@ -632,9 +708,16 @@ export function computeStats(
   const sessions = data.sessions.filter(
     (s) => s.startedAt >= from && s.startedAt <= to
   )
+  // Adjustment sessions count toward totals / ranking / platform share
+  // (they are real cumulative play time), but not toward daily
+  // buckets, play days, session count, average or longest: they are
+  // bookkeeping entered on one day for time played long before, so
+  // they must not spike the graph or skew per-session stats.
+  const playSessions = sessions.filter((s) => s.source !== "adjustment")
   const totalSec = sessions.reduce((a, s) => a + s.durationSec, 0)
+  const playTotalSec = playSessions.reduce((a, s) => a + s.durationSec, 0)
   const days = new Set(
-    sessions.map((s) => {
+    playSessions.map((s) => {
       const d = new Date(s.startedAt)
       return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
     })
@@ -645,7 +728,7 @@ export function computeStats(
   const daily: { label: string; sec: number }[] = []
   const bucket = (key: (d: Date) => string, labels: { key: string; label: string }[]) => {
     const map = new Map<string, number>()
-    for (const s of sessions) {
+    for (const s of playSessions) {
       const k = key(new Date(s.startedAt))
       map.set(k, (map.get(k) || 0) + s.durationSec)
     }
@@ -700,7 +783,7 @@ export function computeStats(
   }
   const ranking = Array.from(byGame.entries())
     .map(([gameId, sec]) => ({ game: gameById.get(gameId)!, sec }))
-    .filter((r) => r.game)
+    .filter((r) => r.game && r.sec > 0)
     .sort((a, b) => b.sec - a.sec)
   const platforms = Array.from(byPlatform.entries())
     .map(([platform, sec]) => ({
@@ -708,16 +791,22 @@ export function computeStats(
       sec,
       ratio: totalSec > 0 ? sec / totalSec : 0,
     }))
+    .filter((p) => p.sec > 0)
     .sort((a, b) => b.sec - a.sec)
 
   return {
     totalSec,
     playDays: days.size,
-    sessionCount: sessions.length,
-    avgSessionSec: sessions.length ? totalSec / sessions.length : 0,
-    longestSessionSec: sessions.length
-      ? Math.max(...sessions.map((s) => s.durationSec))
+    sessionCount: playSessions.length,
+    avgSessionSec: playSessions.length
+      ? playTotalSec / playSessions.length
       : 0,
+    longestSessionSec: playSessions.length
+      ? Math.max(...playSessions.map((s) => s.durationSec))
+      : 0,
+    clearedCount: data.games.filter(
+      (g) => g.clearedAt != null && g.clearedAt >= from && g.clearedAt <= to
+    ).length,
     daily,
     ranking,
     platforms,

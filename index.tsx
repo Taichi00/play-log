@@ -68,8 +68,10 @@ import {
   fmtDate,
   fmtDateTime,
   fmtDuration,
+  fmtSignedDuration,
   fmtTime,
   fmtTimeToBeat,
+  gameClearedTotalSec,
   gameLastPlayedAt,
   getLiveActivityCoverDiag,
   gameTotalSec,
@@ -1054,6 +1056,23 @@ function PlatformBadge({ platform }: { platform: string }) {
   )
 }
 
+// クリア済みトロフィーバッジ（一覧・グリッドのカバー右上/左上に重ねる）
+function TrophyBadge({ size = 20 }: { size?: number }) {
+  return (
+    <ZStack
+      frame={{ width: size, height: size }}
+      background="#ffc107"
+      clipShape={{ type: "rect", cornerRadius: 999 }}
+    >
+      <Image
+        systemName="trophy.fill"
+        font={Math.round(size * 0.55)}
+        foregroundStyle="#5d4037"
+      />
+    </ZStack>
+  )
+}
+
 // ゲーム詳細内の投稿行（カバー色テーマ追従）。フィード側は
 // セッション単位タイムライン用のTimelinePostRowを使う。
 function PostRow({
@@ -1122,6 +1141,8 @@ type TimelineEntry = {
   active?: boolean
   paused?: boolean
   elapsedSec?: number
+  // クリアイベント行（セッション見出しとは別行）
+  cleared?: boolean
   posts: Post[]
 }
 
@@ -1160,6 +1181,8 @@ function buildTimeline(data: PlayLogData, now: number): TimelineEntry[] {
     const game = gameById.get(session.gameId)
     if (!game) continue
     knownSessionIds.add(session.id)
+    // 調整セッションはフィードに出さない（セッション履歴のみ）
+    if (session.source === "adjustment") continue
     entries.push({
       key: `session:${session.id}`,
       game,
@@ -1168,6 +1191,17 @@ function buildTimeline(data: PlayLogData, now: number): TimelineEntry[] {
         session.endedAt ?? session.startedAt + session.durationSec * 1000,
       durationSec: session.durationSec,
       posts: sessionPosts(session.id),
+    })
+  }
+  // クリアイベント行（その日の日付グループ内に時刻順で混ざる）
+  for (const game of data.games) {
+    if (!game.clearedAt) continue
+    entries.push({
+      key: `clear:${game.id}`,
+      game,
+      startedAt: game.clearedAt,
+      cleared: true,
+      posts: [],
     })
   }
   // セッションに紐づかない投稿（古いデータ等）は単独エントリとして残す
@@ -1350,6 +1384,69 @@ function TimelineSessionHeader({
   )
 }
 
+// クリアイベント行。セッション見出しと同じ交互背景の数え方に含め、
+// タップで詳細へ、長押しでプレイ開始（見出しと同じ操作）。
+function TimelineClearRow({
+  ctx,
+  entry,
+  striped,
+  onTap,
+}: {
+  ctx: Ctx
+  entry: TimelineEntry
+  striped: boolean
+  onTap: () => void
+}) {
+  return (
+    <VStack
+      spacing={0}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      listRowInsets={0}
+      listRowSeparator="hidden"
+      listRowBackground={timelineRowBackground(striped)}
+      contentShape={{ type: "rect", cornerRadius: 0 }}
+      onTapGesture={onTap}
+      contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
+    >
+      <HStack
+        alignment="center"
+        spacing={12}
+        frame={{ maxWidth: "infinity", alignment: "leading" }}
+        padding={{ top: 14, bottom: 12, horizontal: 20 }}
+      >
+        <ZStack alignment="topTrailing">
+          <CoverImage
+            game={entry.game}
+            width={LIST_COVER.width}
+            height={LIST_COVER.height}
+            cornerRadius={LIST_COVER.cornerRadius}
+          />
+          <TrophyBadge />
+        </ZStack>
+        <VStack alignment="leading" spacing={4}>
+          <Text font={17} fontWeight="semibold" lineLimit={1}>
+            {entry.game.title}
+          </Text>
+          <HStack spacing={6}>
+            <PlatformBadge platform={entry.game.platform} />
+            <Text font={14} fontWeight="semibold" lineLimit={1}>
+              🏆 クリア！ {fmtTime(entry.startedAt)}
+            </Text>
+          </HStack>
+        </VStack>
+        <Spacer />
+        <Image
+          systemName="chevron.right"
+          font={13}
+          fontWeight="semibold"
+          foregroundStyle="tertiaryLabel"
+        />
+      </HStack>
+      <FeedDivider />
+    </VStack>
+  )
+}
+
 // セッション見出しの下にぶら下がる投稿行。
 // 削除は長押しメニューから（スワイプ削除はなし）。
 function TimelinePostRow({
@@ -1518,6 +1615,17 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
               </Text>
               {section.entries.flatMap((entry) => {
                 const striped = (entryIndex.get(entry.key) ?? 0) % 2 === 1
+                if (entry.cleared) {
+                  return [
+                    <TimelineClearRow
+                      key={entry.key}
+                      ctx={ctx}
+                      entry={entry}
+                      striped={striped}
+                      onTap={() => ctx.openGameDetail(entry.game.id)}
+                    />,
+                  ]
+                }
                 return [
                   <TimelineSessionHeader
                     key={entry.key}
@@ -2074,6 +2182,7 @@ function GameRow({
       onTapGesture={() => push(`game:${game.id}`)}
     >
         <ZStack
+          alignment="topTrailing"
           matchedTransitionSource={
             namespace ? { id: game.id, namespace } : undefined
           }
@@ -2084,6 +2193,7 @@ function GameRow({
             height={LIST_COVER.height}
             cornerRadius={LIST_COVER.cornerRadius}
           />
+          {game.clearedAt ? <TrophyBadge /> : null}
         </ZStack>
         <VStack alignment="leading" spacing={4}>
           <Text fontWeight="semibold" lineLimit={2}>
@@ -2152,6 +2262,12 @@ function GameGrid({
               }
             >
               <CoverImage game={game} width={118} height={157} cornerRadius={10} />
+              {game.clearedAt ? (
+                <HStack frame={{ width: 118 }} padding={{ top: 6, horizontal: 6 }}>
+                  <TrophyBadge size={24} />
+                  <Spacer />
+                </HStack>
+              ) : null}
               {data.active && data.active.gameId === game.id ? (
                 <Text
                   font={9}
@@ -2657,6 +2773,8 @@ function GameDetail({
   const [showManual, setShowManual] = useState(false)
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   const [showCoverPicker, setShowCoverPicker] = useState(false)
+  const [showClear, setShowClear] = useState(false)
+  const [showAdjust, setShowAdjust] = useState(false)
   const coverFile = game ? coverPath(game) : undefined
   const coverUrl = game?.coverUrl
   // Include coverUrl in the key: changing the cover overwrites the same
@@ -2755,6 +2873,42 @@ function GameDetail({
                 systemImage="photo"
                 action={() => setShowCoverPicker(true)}
               />
+              <Button
+                title={game.clearedAt ? "クリア日時を変更" : "クリアを記録"}
+                systemImage="trophy"
+                action={() => setShowClear(true)}
+              />
+              {game.clearedAt ? (
+                <Button
+                  title="クリア記録を取り消す"
+                  systemImage="trophy.fill"
+                  role="destructive"
+                  action={() => {
+                    void (async () => {
+                      const ok = await Dialog.confirm({
+                        title: "クリア記録を取り消しますか？",
+                        message: `「${game.title}」のクリア記録を削除します。`,
+                        cancelLabel: "キャンセル",
+                        confirmLabel: "取り消す",
+                      }).catch(() => false)
+                      if (!ok) return
+                      ctx.update({
+                        ...ctx.data,
+                        games: ctx.data.games.map((g) => {
+                          if (g.id !== gameId) return g
+                          const { clearedAt, ...rest } = g
+                          return rest
+                        }),
+                      })
+                    })()
+                  }}
+                />
+              ) : null}
+              <Button
+                title="プレイ時間を調整"
+                systemImage="slider.horizontal.3"
+                action={() => setShowAdjust(true)}
+              />
             </Menu>
           </ToolbarItem>
         </Toolbar>
@@ -2764,16 +2918,57 @@ function GameDetail({
           showManual ||
           editingSession !== null ||
           editingPost !== null ||
-          showCoverPicker,
+          showCoverPicker ||
+          showClear ||
+          showAdjust,
         onChanged: (presented: boolean) => {
           if (!presented) {
             setShowManual(false)
             setEditingSession(null)
             setEditingPost(null)
             setShowCoverPicker(false)
+            setShowClear(false)
+            setShowAdjust(false)
           }
         },
-        content: showCoverPicker ? (
+        content: showClear ? (
+          <ClearRecordSheet
+            key={`clear:${game.id}:${game.clearedAt ?? 0}`}
+            game={game}
+            onSave={(clearedAt) => {
+              ctx.update({
+                ...ctx.data,
+                games: ctx.data.games.map((g) =>
+                  g.id === gameId ? { ...g, clearedAt } : g
+                ),
+              })
+              setShowClear(false)
+            }}
+            onClose={() => setShowClear(false)}
+          />
+        ) : showAdjust ? (
+          <AdjustPlayTimeSheet
+            key={`adjust:${game.id}`}
+            currentSec={gameTotalSec(data, gameId)}
+            isActive={!!isActive}
+            onSave={(diffSec) => {
+              const session: Session = {
+                id: uid(),
+                gameId,
+                startedAt: Date.now(),
+                endedAt: Date.now(),
+                durationSec: diffSec,
+                source: "adjustment",
+              }
+              ctx.update({
+                ...ctx.data,
+                sessions: [session, ...ctx.data.sessions],
+              })
+              setShowAdjust(false)
+            }}
+            onClose={() => setShowAdjust(false)}
+          />
+        ) : showCoverPicker ? (
           <CoverPickerSheet
             key={game.id}
             ctx={ctx}
@@ -2870,6 +3065,12 @@ function GameDetail({
                 {game.companies.join("・")}
               </Text>
             ) : null}
+            {game.clearedAt ? (
+              <Text font={14} fontWeight="semibold" foregroundStyle={fg}>
+                🏆 クリア済み（{fmtDate(game.clearedAt)}）・クリアまで
+                {fmtDuration(gameClearedTotalSec(data, game, ctx.now))}
+              </Text>
+            ) : null}
           </VStack>
           <HStack spacing={24}>
             <VStack spacing={2}>
@@ -2882,7 +3083,7 @@ function GameDetail({
             </VStack>
             <VStack spacing={2}>
               <Text fontWeight="semibold" foregroundStyle={fg}>
-                {sessions.length}回
+                {sessions.filter((s) => s.source !== "adjustment").length}回
               </Text>
               <Text font={12} foregroundStyle={fg2}>
                 セッション
@@ -3004,20 +3205,28 @@ function GameDetail({
               contextMenu={{
                 menuItems: (
                   <Group>
+                    {session.source !== "adjustment" ? (
+                      <Button
+                        title="編集"
+                        systemImage="pencil"
+                        action={() => setEditingSession(session)}
+                      />
+                    ) : null}
                     <Button
-                      title="編集"
-                      systemImage="pencil"
-                      action={() => setEditingSession(session)}
-                    />
-                    <Button
-                      title="削除"
+                      title={
+                        session.source === "adjustment"
+                          ? "調整を取り消す"
+                          : "削除"
+                      }
                       systemImage="trash"
                       role="destructive"
                       action={() => {
                         void (async () => {
                           if (
                             await confirmDelete(
-                              "このセッション記録を削除します。投稿は残ります。"
+                              session.source === "adjustment"
+                                ? "この調整を取り消します。累計プレイ時間が調整前に戻ります。"
+                                : "このセッション記録を削除します。投稿は残ります。"
                             )
                           ) {
                             ctx.update({
@@ -3036,7 +3245,11 @@ function GameDetail({
             >
               <Image
                 systemName={
-                  session.source === "timer" ? "timer" : "square.and.pencil"
+                  session.source === "timer"
+                    ? "timer"
+                    : session.source === "adjustment"
+                      ? "slider.horizontal.3"
+                      : "square.and.pencil"
                 }
                 foregroundStyle={fg2}
               />
@@ -3045,12 +3258,18 @@ function GameDetail({
                   {fmtDateTime(session.startedAt)}
                 </Text>
                 <Text font={12} foregroundStyle={fg2}>
-                  {session.source === "timer" ? "タイマー" : "手入力"}
+                  {session.source === "timer"
+                    ? "タイマー"
+                    : session.source === "adjustment"
+                      ? "調整"
+                      : "手入力"}
                 </Text>
               </VStack>
               <Spacer />
               <Text fontWeight="semibold" foregroundStyle={fg}>
-                {fmtDuration(session.durationSec)}
+                {session.source === "adjustment"
+                  ? `調整 ${fmtSignedDuration(session.durationSec)}`
+                  : fmtDuration(session.durationSec)}
               </Text>
             </HStack>
           ))
@@ -3311,6 +3530,143 @@ function CoverPickerSheet({
           ) : null}
         </VStack>
       </ScrollView>
+    </NavigationStack>
+  )
+}
+
+// クリア記録シート（詳細メニューからだけ開く）。日時はデフォルト今、
+// 過去日時に変更して後付け登録もできる。未来日時は保存不可。
+function ClearRecordSheet({
+  game,
+  onSave,
+  onClose,
+}: {
+  game: Game
+  onSave: (clearedAt: number) => void
+  onClose: () => void
+}) {
+  const [date, setDate] = useState(game.clearedAt ?? Date.now())
+  const valid = date <= Date.now()
+  return (
+    <NavigationStack>
+      <Form
+        navigationTitle={game.clearedAt ? "クリア日時を変更" : "クリアを記録"}
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title="保存"
+              disabled={!valid}
+              action={() => onSave(date)}
+            />
+          ),
+        }}
+      >
+        <Section
+          footer={
+            <Text>
+              {valid
+                ? "フィードに「クリア！」として表示されます。"
+                : "未来の日時は指定できません。"}
+            </Text>
+          }
+        >
+          <DatePicker
+            title="クリア日時"
+            value={date}
+            onChanged={setDate}
+            displayedComponents={["date", "hourAndMinute"]}
+          />
+        </Section>
+      </Form>
+    </NavigationStack>
+  )
+}
+
+// プレイ時間調整シート。目標の累計を入力すると、差分が調整セッション
+// として履歴に残る（削除で取り消し可能）。計測中は累計が動き続ける
+// ため調整不可。
+function AdjustPlayTimeSheet({
+  currentSec,
+  isActive,
+  onSave,
+  onClose,
+}: {
+  currentSec: number
+  isActive: boolean
+  onSave: (diffSec: number) => void
+  onClose: () => void
+}) {
+  const currentMinutes = Math.max(0, Math.round(currentSec / 60))
+  const [hours, setHours] = useState(String(Math.floor(currentMinutes / 60)))
+  const [minutes, setMinutes] = useState(String(currentMinutes % 60))
+  const parsedHours = hours.trim() === "" ? 0 : Number(hours)
+  const parsedMinutes = minutes.trim() === "" ? 0 : Number(minutes)
+  const valid =
+    !isActive &&
+    Number.isFinite(parsedHours) &&
+    Number.isFinite(parsedMinutes) &&
+    parsedHours >= 0 &&
+    parsedMinutes >= 0 &&
+    (hours.trim() !== "" || minutes.trim() !== "")
+  const targetSec = valid
+    ? Math.round((parsedHours * 60 + parsedMinutes) * 60)
+    : 0
+  const diffSec = Math.round(targetSec - currentSec)
+  return (
+    <NavigationStack>
+      <Form
+        navigationTitle="プレイ時間を調整"
+        navigationBarTitleDisplayMode="inline"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title="保存"
+              disabled={!valid || diffSec === 0}
+              action={() => onSave(diffSec)}
+            />
+          ),
+        }}
+      >
+        <Section
+          footer={
+            <Text>
+              {isActive
+                ? "計測中は調整できません。プレイを終了してから調整してください。"
+                : "差分は「調整」としてセッション履歴に残り、削除すれば取り消せます。フィードには表示されません。"}
+            </Text>
+          }
+        >
+          <LabeledContent title="現在の累計">
+            <Text>{fmtDuration(currentSec)}</Text>
+          </LabeledContent>
+          <TextField
+            title="目標の累計（時間）"
+            value={hours}
+            onChanged={setHours}
+            prompt="例: 25"
+            keyboardType="numberPad"
+          />
+          <TextField
+            title="目標の累計（分）"
+            value={minutes}
+            onChanged={setMinutes}
+            prompt="例: 30"
+            keyboardType="numberPad"
+          />
+          {valid ? (
+            <LabeledContent title="調整分">
+              <Text fontWeight="semibold">
+                {diffSec === 0
+                  ? "変更なし"
+                  : `調整 ${fmtSignedDuration(diffSec)}`}
+              </Text>
+            </LabeledContent>
+          ) : null}
+        </Section>
+      </Form>
     </NavigationStack>
   )
 }
@@ -3615,7 +3971,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               合計プレイ時間
             </Text>
           </VStack>
-          <HStack spacing={20} frame={{ maxWidth: "infinity" }}>
+          <HStack spacing={14} frame={{ maxWidth: "infinity" }}>
             <VStack spacing={2}>
               <Text fontWeight="semibold">{stats.playDays}日</Text>
               <Text font={12} foregroundStyle="secondaryLabel">
@@ -3642,6 +3998,12 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               </Text>
               <Text font={12} foregroundStyle="secondaryLabel">
                 最長
+              </Text>
+            </VStack>
+            <VStack spacing={2}>
+              <Text fontWeight="semibold">🏆 {stats.clearedCount}本</Text>
+              <Text font={12} foregroundStyle="secondaryLabel">
+                クリア
               </Text>
             </VStack>
           </HStack>
@@ -3981,7 +4343,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.10.10</Text>
+            <Text>0.11.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
