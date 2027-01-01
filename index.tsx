@@ -4921,6 +4921,8 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   // 自動配色を挟まないので、色ドットと確実に同じ色になる。
   // 選択中はそのゲーム単色のバーになる。
   // 記録のないバケットも高さ0のmarkを出して軸ラベルを残す。
+  // segmentの角丸は0（v0.14.5）。付けるとスタックの繋ぎ目が
+  // 丸くなってしまうため、最上部も角ばった形で統一する。
   const chartMarks: {
     label: string
     start: number
@@ -4936,7 +4938,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
         start: 0,
         end: hours(d.byGame[selectedGame.id] || 0),
         foregroundStyle: gameColor(selectedGame),
-        cornerRadius: 4,
+        cornerRadius: 0,
       })
       continue
     }
@@ -4950,7 +4952,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
         start: 0,
         end: 0,
         foregroundStyle: "clear",
-        cornerRadius: 4,
+        cornerRadius: 0,
       })
       continue
     }
@@ -4962,7 +4964,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
         start: hours(stackedSec),
         end: hours(stackedSec + sec),
         foregroundStyle: game ? gameColor(game) : ACCENT,
-        cornerRadius: 2,
+        cornerRadius: 0,
       })
       stackedSec += sec
     }
@@ -5553,7 +5555,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.4</Text>
+            <Text>0.14.5</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
