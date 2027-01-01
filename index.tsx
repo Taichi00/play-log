@@ -1010,23 +1010,42 @@ function CoverImage({
 // 部分一致で色が付くよう、キーワードで判定する。
 function platformTheme(platform: string): { tint: string; fg: string } {
   const p = platform.toLowerCase()
-  if (p.includes("switch") || p.includes("nintendo")) {
-    return { tint: "#E60012", fg: "white" } // 任天堂レッド
+  // 世代・機種ごとに区別する。判定は具体的な機種を先に置く
+  // （Switch 2をSwitchより先、PS5をPS一般より先、等）。
+  if (/switch\s*2/.test(p)) {
+    return { tint: "#1C1C1E", fg: "white" } // Switch 2: 本体の黒基調
   }
-  if (p.includes("playstation") || /\bps[0-9]/.test(p) || p.includes("ps vita")) {
-    return { tint: "#0070CC", fg: "white" } // PSブルー
+  if (p.includes("switch") || p.includes("nintendo")) {
+    return { tint: "#E60012", fg: "white" } // Switch: 任天堂レッド
+  }
+  if (p.includes("playstation 5") || /\bps\s?5\b/.test(p)) {
+    return { tint: "#E8E8ED", fg: "black" } // PS5: 本体の白基調（黒文字）
+  }
+  if (
+    p.includes("ps vita") ||
+    p.includes("playstation vita") ||
+    p.includes("psp") ||
+    p.includes("playstation portable")
+  ) {
+    return { tint: "#3B2E7A", fg: "white" } // Vita/PSP: 濃い青紫
+  }
+  if (p.includes("playstation") || /\bps[0-9]/.test(p)) {
+    return { tint: "#0070CC", fg: "white" } // PS4等: PSブルー
+  }
+  if (p.includes("xbox one")) {
+    return { tint: "#0B4F0B", fg: "white" } // Xbox One: 濃い緑
   }
   if (p.includes("xbox")) {
-    return { tint: "#107C10", fg: "white" } // Xboxグリーン
+    return { tint: "#107C10", fg: "white" } // Xbox Series等: Xboxグリーン
   }
   if (p.includes("steam")) {
-    return { tint: "#2A475E", fg: "white" } // Steamの濃紺
+    return { tint: "#2A475E", fg: "white" } // Steamの濃紺（PC判定より先）
   }
   if (p.includes("android")) {
-    return { tint: "#3DDC84", fg: "black" } // Androidグリーン（明るいので黒文字）
+    return { tint: "#3DDC84", fg: "black" } // Androidグリーン（明るいので黒文字、Xboxと明るさで区別）
   }
   if (p.includes("ios") || p.includes("iphone") || p.includes("ipad")) {
-    return { tint: "#1C1C1E", fg: "white" }
+    return { tint: "#AEAEB2", fg: "black" } // iOS: シルバーグレー（Switch 2の黒と区別、黒文字）
   }
   if (
     p.includes("pc") ||
@@ -4422,7 +4441,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.5</Text>
+            <Text>0.12.6</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
