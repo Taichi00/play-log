@@ -1208,6 +1208,18 @@ function timelineHeaderContextMenu(ctx: Ctx, game: Game) {
   }
 }
 
+// フィード用の全幅分割線。ネイティブのlistRowSeparatorは
+// デフォルトインセットで左端まで伸びず、Scriptingにインセット制御APIも
+// 無いため、行内に自前で細線を描いて確実に幅いっぱいにする。
+function FeedDivider() {
+  return (
+    <Rectangle
+      fill="rgba(120,120,128,0.32)"
+      frame={{ maxWidth: "infinity", height: 0.5 }}
+    />
+  )
+}
+
 // セッション見出し行。タップでゲームタブの詳細へ移動、長押しでプレイ開始。
 function TimelineSessionHeader({
   ctx,
@@ -1233,22 +1245,25 @@ function TimelineSessionHeader({
         .filter(Boolean)
         .join(" ・ ")
   return (
+    <VStack
+      spacing={0}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      listRowInsets={0}
+      // 分割線はFeedDividerで自前描画するのでネイティブは常に消す
+      listRowSeparator="hidden"
+      contentShape={{ type: "rect", cornerRadius: 0 }}
+      onTapGesture={onTap}
+      contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
+    >
     <HStack
       alignment="center"
       spacing={12}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       padding={{
         top: 14,
-        bottom: entry.posts.length ? 8 : 14,
+        bottom: 12,
         horizontal: 20,
       }}
-      listRowInsets={0}
-      // 投稿がぶら下がる場合は見出しと投稿の間の線を消し、
-      // グループの区切りは最後の投稿行の下線で示す
-      listRowSeparator={entry.posts.length ? "hidden" : undefined}
-      contentShape={{ type: "rect", cornerRadius: 0 }}
-      onTapGesture={onTap}
-      contextMenu={timelineHeaderContextMenu(ctx, entry.game)}
     >
       <CoverImage
         game={entry.game}
@@ -1291,6 +1306,8 @@ function TimelineSessionHeader({
         foregroundStyle="tertiaryLabel"
       />
     </HStack>
+    <FeedDivider />
+    </VStack>
   )
 }
 
@@ -1315,16 +1332,11 @@ function TimelinePostRow({
     .join(" ・ ")
   return (
     <VStack
-      alignment="leading"
-      spacing={4}
+      spacing={0}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      padding={{
-        top: 6,
-        bottom: isLast ? 14 : 8,
-        horizontal: 20,
-      }}
       listRowInsets={0}
-      listRowSeparator={isLast ? undefined : "hidden"}
+      // 投稿ごとに全幅の分割線（FeedDivider）を出す
+      listRowSeparator="hidden"
       contextMenu={{
         menuItems: (
           <Group>
@@ -1339,10 +1351,22 @@ function TimelinePostRow({
         ),
       }}
     >
-      <Text font={17}>{post.text}</Text>
-      <Text font={13} foregroundStyle="secondaryLabel">
-        {subMeta}
-      </Text>
+      <VStack
+        alignment="leading"
+        spacing={4}
+        frame={{ maxWidth: "infinity", alignment: "leading" }}
+        padding={{
+          top: 10,
+          bottom: isLast ? 14 : 12,
+          horizontal: 20,
+        }}
+      >
+        <Text font={17}>{post.text}</Text>
+        <Text font={13} foregroundStyle="secondaryLabel">
+          {subMeta}
+        </Text>
+      </VStack>
+      <FeedDivider />
     </VStack>
   )
 }
@@ -1434,12 +1458,17 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
         {/* ひとこと投稿フォーム（リスト上部の要素）。
             プレイ中のゲームに自動で紐づく。 */}
         <Section>
+          <VStack
+            spacing={0}
+            frame={{ maxWidth: "infinity", alignment: "leading" }}
+            listRowInsets={0}
+            listRowSeparator="hidden"
+          >
           <HStack
             alignment="bottom"
             spacing={12}
             frame={{ maxWidth: "infinity", alignment: "leading" }}
             padding={{ top: 14, bottom: 16, horizontal: 20 }}
-            listRowInsets={0}
           >
             {activeGame ? (
               <CoverImage
@@ -1523,6 +1552,8 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
               }}
             />
           </HStack>
+          <FeedDivider />
+          </VStack>
         </Section>
 
         {daySections.length ? (
@@ -3893,7 +3924,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.9.5</Text>
+            <Text>0.9.6</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
