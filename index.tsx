@@ -5823,22 +5823,16 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const chartHasData = stats.daily.some((d) =>
     selectedGame ? (d.byGame[selectedGame.id] || 0) > 0 : d.sec > 0
   )
-  // 積みゲー推移のプロット点（v0.15.5）。カテゴリ軸だと左右に
-  // 半バケット分の余白ができて線が端まで届かないため、日付軸で
-  // 各バケットの開始位置に点を置き、最後に期間末端（最終バケット
-  // の終了位置）にも同じ値の点を足して端までつなげる。
-  const backlogPoints = [
-    ...stats.backlogTrend.map((d) => ({ at: d.startAt, count: d.count })),
-    ...(stats.backlogTrend.length
-      ? [
-          {
-            at: stats.backlogTrend[stats.backlogTrend.length - 1].endAt,
-            count:
-              stats.backlogTrend[stats.backlogTrend.length - 1].count,
-          },
-        ]
-      : []),
-  ]
+  // 積みゲー推移のプロット点。v0.15.5で日付軸（label: Date＋
+  // chartXScaleのDateドメイン＋軸ラベルformat）にしたが、統計
+  // タブを開くとアプリが落ちるようになったため、v0.15.7で
+  // 実機で動いていたカテゴリ軸（文字列ラベル）に戻した。
+  // カテゴリ軸では左右に半バケット分の余白が残り、線は端まで
+  // 届かないが、安定性を優先する。
+  const backlogPoints = stats.backlogTrend.map((d) => ({
+    label: d.label,
+    count: d.count,
+  }))
 
   const periodBar = (
     <VStack
@@ -5953,9 +5947,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               半透明で塗りつぶした曲線（AreaChart＋LineChartの
               重ね描き）で期間切替に追従し、月・年は未来分も
               含めて全体を表示する（未来は現在値のまま横ばい）。
-              プロットは日付軸でバケット開始位置に置き、最後に
-              期間末端の点も足して、線がグラフの左右の端まで
-              つながるようにする。本数は期間に追従しない現在値。 */}
+              本数は期間に追従しない現在値。 */}
           {ctx.data.games.length > 0 ? (
             <VStack
               alignment="leading"
@@ -5979,27 +5971,6 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               <Chart
                 frame={{ height: 140 }}
                 chartLegend="hidden"
-                chartXScale={{
-                  domain: {
-                    from: new Date(stats.backlogTrend[0].startAt),
-                    to: new Date(
-                      stats.backlogTrend[stats.backlogTrend.length - 1].endAt
-                    ),
-                  },
-                  type: "date",
-                }}
-                chartXAxis={{
-                  values: {
-                    type: "values",
-                    values: stats.backlogTrend
-                      .filter(
-                        (_, i) =>
-                          stats.backlogTrend.length <= 12 || i % 5 === 0
-                      )
-                      .map((d) => new Date(d.startAt)),
-                  },
-                  valueLabel: { format: "date" },
-                }}
                 chartYScale={{
                   domain: {
                     from: 0,
@@ -6013,18 +5984,17 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               >
                 <AreaChart
                   marks={backlogPoints.map((d) => ({
-                    label: new Date(d.at),
+                    label: d.label,
                     value: d.count,
-                    foregroundStyle: [
-                      "rgba(108,92,231,0.38)",
-                      "rgba(108,92,231,0.06)",
-                    ],
+                    // グラデーション配列はv0.15.7で単色の
+                    // 半透明に変更（クラッシュ要因の切り分け）。
+                    foregroundStyle: "rgba(108,92,231,0.22)",
                     interpolationMethod: "monotone",
                   }))}
                 />
                 <LineChart
                   marks={backlogPoints.map((d) => ({
-                    label: new Date(d.at),
+                    label: d.label,
                     value: d.count,
                     foregroundStyle: ACCENT,
                     lineStyle: { lineWidth: 2.5 },
@@ -6412,7 +6382,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.6</Text>
+            <Text>0.15.7</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
