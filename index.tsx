@@ -36,6 +36,7 @@ import {
   TabView,
   Text,
   TextField,
+  Toggle,
   Toolbar,
   ToolbarItem,
   ToolbarSpacer,
@@ -76,6 +77,7 @@ import {
   getLiveActivityCoverDiag,
   gameTotalSec,
   genreLabel,
+  isCleared,
   isPaused,
   loadData,
   makeBackup,
@@ -1193,7 +1195,8 @@ function buildTimeline(data: PlayLogData, now: number): TimelineEntry[] {
       posts: sessionPosts(session.id),
     })
   }
-  // クリアイベント行（その日の日付グループ内に時刻順で混ざる）
+  // クリアイベント行（その日の日付グループ内に時刻順で混ざる）。
+  // 日時不明のクリアは置き場所がないのでフィードに出さない。
   for (const game of data.games) {
     if (!game.clearedAt) continue
     entries.push({
@@ -1429,9 +1432,16 @@ function TimelineClearRow({
           </Text>
           <HStack spacing={6}>
             <PlatformBadge platform={entry.game.platform} />
-            <Text font={14} fontWeight="semibold" lineLimit={1}>
-              🏆 クリア！ {fmtTime(entry.startedAt)}
-            </Text>
+            <HStack spacing={4}>
+              <Image
+                systemName="trophy.fill"
+                font={13}
+                foregroundStyle="#e6a817"
+              />
+              <Text font={14} fontWeight="semibold" lineLimit={1}>
+                クリア！ {fmtTime(entry.startedAt)}
+              </Text>
+            </HStack>
           </HStack>
         </VStack>
         <Spacer />
@@ -2090,7 +2100,8 @@ function gamesToolbar(ctx: Ctx, onAdd?: () => void) {
         {GAME_SORT_OPTIONS.map((option) => (
           <Button
             key={option.value}
-            title={`${option.title}${sort === option.value ? "  ✓" : ""}`}
+            title={option.title}
+            systemImage={sort === option.value ? "checkmark" : undefined}
             action={() => setGameSort(ctx, option.value)}
           />
         ))}
@@ -2193,7 +2204,7 @@ function GameRow({
             height={LIST_COVER.height}
             cornerRadius={LIST_COVER.cornerRadius}
           />
-          {game.clearedAt ? <TrophyBadge /> : null}
+          {isCleared(game) ? <TrophyBadge /> : null}
         </ZStack>
         <VStack alignment="leading" spacing={4}>
           <Text fontWeight="semibold" lineLimit={2}>
@@ -2262,7 +2273,7 @@ function GameGrid({
               }
             >
               <CoverImage game={game} width={118} height={157} cornerRadius={10} />
-              {game.clearedAt ? (
+              {isCleared(game) ? (
                 <HStack frame={{ width: 118 }} padding={{ top: 6, horizontal: 6 }}>
                   <TrophyBadge size={24} />
                   <Spacer />
@@ -2874,11 +2885,11 @@ function GameDetail({
                 action={() => setShowCoverPicker(true)}
               />
               <Button
-                title={game.clearedAt ? "クリア日時を変更" : "クリアを記録"}
+                title={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
                 systemImage="trophy"
                 action={() => setShowClear(true)}
               />
-              {game.clearedAt ? (
+              {isCleared(game) ? (
                 <Button
                   title="クリア記録を取り消す"
                   systemImage="trophy.fill"
@@ -2896,7 +2907,7 @@ function GameDetail({
                         ...ctx.data,
                         games: ctx.data.games.map((g) => {
                           if (g.id !== gameId) return g
-                          const { clearedAt, ...rest } = g
+                          const { cleared, clearedAt, ...rest } = g
                           return rest
                         }),
                       })
@@ -2933,14 +2944,22 @@ function GameDetail({
         },
         content: showClear ? (
           <ClearRecordSheet
-            key={`clear:${game.id}:${game.clearedAt ?? 0}`}
+            key={`clear:${game.id}:${game.clearedAt ?? 0}:${
+              isCleared(game) ? 1 : 0
+            }`}
             game={game}
             onSave={(clearedAt) => {
               ctx.update({
                 ...ctx.data,
-                games: ctx.data.games.map((g) =>
-                  g.id === gameId ? { ...g, clearedAt } : g
-                ),
+                games: ctx.data.games.map((g) => {
+                  if (g.id !== gameId) return g
+                  if (clearedAt != null) {
+                    return { ...g, cleared: true, clearedAt }
+                  }
+                  // 日時不明: 日時だけ外してクリア済みフラグは残す
+                  const { clearedAt: _dropped, ...rest } = g
+                  return { ...rest, cleared: true }
+                }),
               })
               setShowClear(false)
             }}
@@ -3065,11 +3084,21 @@ function GameDetail({
                 {game.companies.join("・")}
               </Text>
             ) : null}
-            {game.clearedAt ? (
-              <Text font={14} fontWeight="semibold" foregroundStyle={fg}>
-                🏆 クリア済み（{fmtDate(game.clearedAt)}）・クリアまで
-                {fmtDuration(gameClearedTotalSec(data, game, ctx.now))}
-              </Text>
+            {isCleared(game) ? (
+              <HStack spacing={5}>
+                <Image
+                  systemName="trophy.fill"
+                  font={13}
+                  foregroundStyle="#e6a817"
+                />
+                <Text font={14} fontWeight="semibold" foregroundStyle={fg}>
+                  {game.clearedAt
+                    ? `クリア済み（${fmtDate(game.clearedAt)}）・クリアまで${fmtDuration(
+                        gameClearedTotalSec(data, game, ctx.now)
+                      )}`
+                    : "クリア済み"}
+                </Text>
+              </HStack>
             ) : null}
           </VStack>
           <HStack spacing={24}>
@@ -3502,15 +3531,30 @@ function CoverPickerSheet({
                         ) : null}
                         {isApplying ? <ProgressView /> : null}
                       </ZStack>
-                      <Text
-                        font={12}
-                        fontWeight={isCurrent ? "bold" : "regular"}
-                        foregroundStyle={isCurrent ? ACCENT : "secondaryLabel"}
-                      >
-                        {isCurrent
-                          ? `${candidate.label} ✓ 使用中`
-                          : candidate.label}
-                      </Text>
+                      {isCurrent ? (
+                        <HStack spacing={3}>
+                          <Image
+                            systemName="checkmark"
+                            font={11}
+                            fontWeight="bold"
+                            foregroundStyle={ACCENT}
+                          />
+                          <Text
+                            font={12}
+                            fontWeight="bold"
+                            foregroundStyle={ACCENT}
+                          >
+                            {candidate.label} 使用中
+                          </Text>
+                        </HStack>
+                      ) : (
+                        <Text
+                          font={12}
+                          foregroundStyle="secondaryLabel"
+                        >
+                          {candidate.label}
+                        </Text>
+                      )}
                   </VStack>
                 )
               })}
@@ -3536,21 +3580,27 @@ function CoverPickerSheet({
 
 // クリア記録シート（詳細メニューからだけ開く）。日時はデフォルト今、
 // 過去日時に変更して後付け登録もできる。未来日時は保存不可。
+// 「日時不明」をオンにすると日時なしでクリア済みとして保存する
+// （onSave(null)）。日時不明はフィードに出ず、統計のクリア本数は
+// 全期間にだけ数える。後から日時を入れる/不明に戻す切替もここから。
 function ClearRecordSheet({
   game,
   onSave,
   onClose,
 }: {
   game: Game
-  onSave: (clearedAt: number) => void
+  onSave: (clearedAt: number | null) => void
   onClose: () => void
 }) {
   const [date, setDate] = useState(game.clearedAt ?? Date.now())
-  const valid = date <= Date.now()
+  const [unknownDate, setUnknownDate] = useState(
+    isCleared(game) && !game.clearedAt
+  )
+  const valid = unknownDate || date <= Date.now()
   return (
     <NavigationStack>
       <Form
-        navigationTitle={game.clearedAt ? "クリア日時を変更" : "クリアを記録"}
+        navigationTitle={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
         navigationBarTitleDisplayMode="inline"
         toolbar={{
           cancellationAction: <Button title="キャンセル" action={onClose} />,
@@ -3558,7 +3608,7 @@ function ClearRecordSheet({
             <Button
               title="保存"
               disabled={!valid}
-              action={() => onSave(date)}
+              action={() => onSave(unknownDate ? null : date)}
             />
           ),
         }}
@@ -3566,18 +3616,27 @@ function ClearRecordSheet({
         <Section
           footer={
             <Text>
-              {valid
-                ? "フィードに「クリア！」として表示されます。"
-                : "未来の日時は指定できません。"}
+              {unknownDate
+                ? "日時なしでクリア済みとして記録します。フィードには表示されません。"
+                : valid
+                  ? "フィードに「クリア！」として表示されます。"
+                  : "未来の日時は指定できません。"}
             </Text>
           }
         >
-          <DatePicker
-            title="クリア日時"
-            value={date}
-            onChanged={setDate}
-            displayedComponents={["date", "hourAndMinute"]}
+          <Toggle
+            title="日時不明"
+            value={unknownDate}
+            onChanged={setUnknownDate}
           />
+          {unknownDate ? null : (
+            <DatePicker
+              title="クリア日時"
+              value={date}
+              onChanged={setDate}
+              displayedComponents={["date", "hourAndMinute"]}
+            />
+          )}
         </Section>
       </Form>
     </NavigationStack>
@@ -4001,7 +4060,14 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               </Text>
             </VStack>
             <VStack spacing={2}>
-              <Text fontWeight="semibold">🏆 {stats.clearedCount}本</Text>
+              <HStack spacing={4}>
+                <Image
+                  systemName="trophy.fill"
+                  font={13}
+                  foregroundStyle="#e6a817"
+                />
+                <Text fontWeight="semibold">{stats.clearedCount}本</Text>
+              </HStack>
               <Text font={12} foregroundStyle="secondaryLabel">
                 クリア
               </Text>
@@ -4343,7 +4409,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.11.2</Text>
+            <Text>0.12.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

@@ -35,8 +35,13 @@ export type Game = {
   timeToBeat?: TimeToBeat | null
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
-  // Clear record (v0.11.0): one per game, epoch ms. undefined = not
-  // cleared (or not recorded). No status management beyond this.
+  // Clear record (v0.11.0): one per game. No status management
+  // beyond this. `cleared` is the flag itself; `clearedAt` (epoch ms)
+  // is optional so a game cleared long ago can be recorded without a
+  // date (v0.12.0: cleared=true and no clearedAt = date unknown).
+  // Pre-v0.12.0 data has clearedAt only, which also means cleared;
+  // sanitize() normalizes it to cleared=true. Use isCleared().
+  cleared?: boolean
   clearedAt?: number
   createdAt: number
 }
@@ -242,6 +247,11 @@ export async function prepareLiveActivityCover(
   }
 }
 
+// Cleared = flag set, or a clearedAt from pre-v0.12.0 data.
+export function isCleared(game: Game): boolean {
+  return game.cleared === true || game.clearedAt != null
+}
+
 export function emptyData(): PlayLogData {
   return { games: [], sessions: [], posts: [], active: null }
 }
@@ -253,16 +263,23 @@ function sanitize(raw: any): PlayLogData {
     data.games = raw.games
       .filter((g: any) => g && g.id && g.title && g.platform)
       .map((g: any) => {
-        // Validate clearedAt: only a positive finite epoch ms survives.
-        if (
-          g.clearedAt !== undefined &&
-          !(
-            typeof g.clearedAt === "number" &&
-            Number.isFinite(g.clearedAt) &&
-            g.clearedAt > 0
-          )
-        ) {
+        // Validate the clear record: clearedAt only survives as a
+        // positive finite epoch ms, and only `cleared: true` survives
+        // as the flag. A valid clearedAt implies cleared (pre-v0.12.0
+        // data has no flag); cleared=true with no clearedAt is the
+        // date-unknown record and is kept as-is.
+        const hasClearedAt =
+          typeof g.clearedAt === "number" &&
+          Number.isFinite(g.clearedAt) &&
+          g.clearedAt > 0
+        if (!hasClearedAt && g.clearedAt !== undefined) {
           const { clearedAt, ...rest } = g
+          g = rest
+        }
+        if (hasClearedAt || g.cleared === true) {
+          g = { ...g, cleared: true }
+        } else if (g.cleared !== undefined) {
+          const { cleared, ...rest } = g
           g = rest
         }
         // Validate timeToBeat so a hand-edited / old backup can't put
@@ -692,7 +709,9 @@ export type Stats = {
   sessionCount: number
   avgSessionSec: number
   longestSessionSec: number
-  // Games whose clearedAt falls in the selected period.
+  // Cleared games in the selected period. Date-unknown clears have
+  // no date to place, so they count only in the all-time period
+  // (same treatment as adjustment sessions, v0.12.0).
   clearedCount: number
   daily: { label: string; sec: number }[]
   ranking: { game: Game; sec: number }[]
@@ -815,8 +834,10 @@ export function computeStats(
     longestSessionSec: sessions.length
       ? Math.max(...sessions.map((s) => s.durationSec))
       : 0,
-    clearedCount: data.games.filter(
-      (g) => g.clearedAt != null && g.clearedAt >= from && g.clearedAt <= to
+    clearedCount: data.games.filter((g) =>
+      period === "all"
+        ? isCleared(g)
+        : g.clearedAt != null && g.clearedAt >= from && g.clearedAt <= to
     ).length,
     daily,
     ranking,
