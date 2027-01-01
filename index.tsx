@@ -69,7 +69,6 @@ import {
   fmtDate,
   fmtDateTime,
   fmtDuration,
-  fmtSignedDuration,
   fmtTime,
   fmtTimeToBeat,
   gameClearedTotalSec,
@@ -3348,7 +3347,6 @@ function GameDetail({
                 endedAt: Date.now(),
                 durationSec: targetSec,
                 source: "adjustment",
-                overwrite: true,
               }
               ctx.update({
                 ...ctx.data,
@@ -3659,9 +3657,7 @@ function GameDetail({
                           if (
                             await confirmDelete(
                               session.source === "adjustment"
-                                ? session.overwrite
-                                  ? "この上書きを取り消します。累計プレイ時間は上書き前の計算に戻ります。"
-                                  : "この調整を取り消します。累計プレイ時間が調整前に戻ります。"
+                                ? "この上書きを取り消します。累計プレイ時間は上書き前の計算に戻ります。"
                                 : "このセッション記録を削除します。投稿は残ります。"
                             )
                           ) {
@@ -3698,18 +3694,14 @@ function GameDetail({
                   {session.source === "timer"
                     ? "タイマー"
                     : session.source === "adjustment"
-                      ? session.overwrite
-                        ? "上書き"
-                        : "調整"
+                      ? "上書き"
                       : "手入力"}
                 </Text>
               </VStack>
               <Spacer />
               <Text fontWeight="semibold" foregroundStyle={fg}>
                 {session.source === "adjustment"
-                  ? session.overwrite
-                    ? `上書き ${fmtDuration(session.durationSec)}`
-                    : `調整 ${fmtSignedDuration(session.durationSec)}`
+                  ? `上書き ${fmtDuration(session.durationSec)}`
                   : fmtDuration(session.durationSec)}
               </Text>
               </HStack>
@@ -4065,7 +4057,7 @@ function ClearRecordSheet({
 }
 
 // プレイ時間調整シート。入力した時間で累計を上書きする基準点を
-// 履歴に残す（v0.12.23）。それ以前のセッションは累計計算から
+// 履歴に残す。それ以前のセッションは累計計算から
 // 無視され、新しいセッションは上書き値に足されていく。削除で
 // 取り消し可能。計測中は累計が動き続けるため調整不可。
 function AdjustPlayTimeSheet({
@@ -4824,7 +4816,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.23</Text>
+            <Text>0.12.24</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>

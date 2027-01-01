@@ -51,20 +51,16 @@ export type Session = {
   gameId: string
   startedAt: number // epoch ms
   endedAt?: number
-  // Adjustment sessions (source "adjustment") are bookkeeping entries.
-  // Since v0.12.23 they are overwrite baselines (overwrite: true):
-  // durationSec is the cumulative total at that moment, everything
-  // recorded before is ignored, and later sessions add on top.
-  // Deleting the latest overwrite falls back to the previous one (or
-  // to the plain sum when none remain).
-  // Legacy adjustments (v0.11.0-v0.12.22, no overwrite flag) store a
-  // signed difference that is added to the total; they keep that
-  // meaning so existing data does not change value on upgrade. A
-  // legacy adjustment recorded before an overwrite baseline is
-  // ignored like any other earlier session.
+  // Adjustment sessions (source "adjustment") are bookkeeping entries
+  // and overwrite baselines: durationSec is the cumulative total at
+  // that moment, everything recorded before is ignored, and later
+  // sessions add on top. Since v0.12.24 this also applies to legacy
+  // adjustments recorded before the overwrite model existed; a
+  // negative legacy value is treated as a zero baseline. Deleting
+  // the latest adjustment falls back to the previous one (or to the
+  // plain sum when none remain).
   durationSec: number
   source: "timer" | "manual" | "adjustment"
-  overwrite?: boolean
 }
 
 export type Post = {
@@ -330,15 +326,14 @@ function sanitize(raw: any): PlayLogData {
       )
       .map((s: any) => {
         // Unknown sources fall back to "manual". Adjustment sessions
-        // keep their (possibly negative) duration as-is. The
-        // overwrite flag (v0.12.23) is only kept when exactly true on
-        // an adjustment, so legacy difference adjustments stay legacy.
+        // keep their (possibly negative) duration as-is; aggregation
+        // clamps a negative overwrite baseline to zero. The obsolete
+        // overwrite flag from v0.12.23 backups is dropped because all
+        // adjustments now use the overwrite model.
         const clean = ["timer", "manual", "adjustment"].includes(s.source)
           ? { ...s }
           : { ...s, source: "manual" }
-        if (clean.source !== "adjustment" || clean.overwrite !== true) {
-          delete clean.overwrite
-        }
+        delete clean.overwrite
         return clean
       })
   }
@@ -501,12 +496,6 @@ export function fmtDuration(sec: number): string {
   return rm ? `${h}時間${rm}分` : `${h}時間`
 }
 
-// Signed duration for adjustment sessions: +12時間30分 / -30分
-export function fmtSignedDuration(sec: number): string {
-  if (sec === 0) return "±0分"
-  return `${sec > 0 ? "+" : "-"}${fmtDuration(Math.abs(sec))}`
-}
-
 // Estimated clear time, rounded coarsely since it is an estimate:
 // 約45分 / 約2.5時間 / 約38時間
 export function fmtTimeToBeat(sec: number): string {
@@ -544,13 +533,13 @@ export function fmtDateTime(ts: number): string {
 
 // ---------- aggregation ----------
 
-// Overwrite adjustments (v0.12.23) act as reset baselines: the latest
+// Adjustment sessions act as overwrite reset baselines: the latest
 // one at or before `upto` sets the cumulative total to its
 // durationSec, sessions recorded before it are ignored, and sessions
-// recorded after it add on top. Legacy difference adjustments (no
-// overwrite flag) still add their signed duration, but only when
-// they fall after the baseline. With no baseline this is the plain
-// sum of all sessions, exactly as before v0.12.23.
+// recorded after it add on top. Since v0.12.24 legacy adjustments
+// use the same model; a negative legacy value becomes a zero
+// baseline rather than a negative cumulative total. With no
+// adjustment this is the plain sum of all sessions.
 function cumulativeSec(
   data: PlayLogData,
   gameId: string,
@@ -558,16 +547,14 @@ function cumulativeSec(
 ): number {
   let baseline: Session | null = null
   for (const s of data.sessions) {
-    if (s.gameId !== gameId || s.source !== "adjustment" || !s.overwrite) {
-      continue
-    }
+    if (s.gameId !== gameId || s.source !== "adjustment") continue
     if (s.startedAt > upto) continue
     if (!baseline || s.startedAt >= baseline.startedAt) baseline = s
   }
-  let total = baseline ? baseline.durationSec : 0
+  let total = baseline ? Math.max(0, baseline.durationSec) : 0
   for (const s of data.sessions) {
     if (s.gameId !== gameId || s.startedAt > upto) continue
-    if (s.source === "adjustment" && s.overwrite) continue
+    if (s.source === "adjustment") continue
     if (baseline && s.startedAt <= baseline.startedAt) continue
     total += s.durationSec
   }
@@ -580,7 +567,7 @@ export function gameTotalSec(data: PlayLogData, gameId: string): number {
     // A timer started before the latest overwrite baseline belongs to
     // the ignored past; normally impossible because adjusting is
     // blocked while that game is being timed.
-    const baselineAt = latestOverwriteAt(data, gameId)
+    const baselineAt = latestAdjustmentAt(data, gameId)
     if (baselineAt == null || data.active.startedAt > baselineAt) {
       total += activeElapsedSec(data.active, Date.now())
     }
@@ -588,15 +575,13 @@ export function gameTotalSec(data: PlayLogData, gameId: string): number {
   return total
 }
 
-function latestOverwriteAt(
+function latestAdjustmentAt(
   data: PlayLogData,
   gameId: string
 ): number | null {
   let at: number | null = null
   for (const s of data.sessions) {
-    if (s.gameId !== gameId || s.source !== "adjustment" || !s.overwrite) {
-      continue
-    }
+    if (s.gameId !== gameId || s.source !== "adjustment") continue
     if (at == null || s.startedAt >= at) at = s.startedAt
   }
   return at
@@ -617,14 +602,13 @@ export function gameLastPlayedAt(
 }
 
 // Cumulative play time up to the clear moment, following the same
-// overwrite-baseline rules as gameTotalSec (v0.12.23): sessions
-// before the latest baseline at or before clearedAt are ignored and
-// the baseline value stands in for them. An overwrite entered after
-// the clear (e.g. backfilling an old clear) still counts: its value
-// is the total at entry time, so normal sessions between the clear
-// and that entry are subtracted back out. Legacy difference
-// adjustments count regardless of when they were entered, as before.
-// A running timer counts only the part before clearedAt.
+// overwrite-baseline rules as gameTotalSec: sessions before the
+// latest adjustment at or before clearedAt are ignored and the
+// baseline value stands in for them. An adjustment entered after
+// the clear (e.g. backfilling an old clear) still counts when no
+// earlier baseline exists: its value is the total at entry time, so
+// normal sessions between the clear and that entry are subtracted
+// back out. A running timer counts only the part before clearedAt.
 export function gameClearedTotalSec(
   data: PlayLogData,
   game: Game,
@@ -633,36 +617,21 @@ export function gameClearedTotalSec(
   if (!game.clearedAt) return 0
   const clearedAt = game.clearedAt
   let total = cumulativeSec(data, game.id, clearedAt)
-  // Legacy adjustments entered after the clear represent pre-PlayLog
-  // time, so they count too (unless an overwrite baseline at or
-  // before the clear already superseded them, which cumulativeSec
-  // handled by ignoring everything before the baseline).
-  const baselineAt = latestOverwriteAt(data, game.id)
-  const hasBaselineBeforeClear =
-    baselineAt != null &&
-    data.sessions.some(
-      (s) =>
-        s.gameId === game.id &&
-        s.source === "adjustment" &&
-        s.overwrite &&
-        s.startedAt <= clearedAt
-    )
+  const baselineAt = latestAdjustmentAt(data, game.id)
+  const hasBaselineBeforeClear = data.sessions.some(
+    (s) =>
+      s.gameId === game.id &&
+      s.source === "adjustment" &&
+      s.startedAt <= clearedAt
+  )
   if (!hasBaselineBeforeClear) {
-    for (const s of data.sessions) {
-      if (s.gameId !== game.id) continue
-      if (s.source === "adjustment" && !s.overwrite && s.startedAt > clearedAt) {
-        total += s.durationSec
-      }
-    }
-    // First overwrite after the clear: its value includes any play
+    // First adjustment after the clear: its value includes any play
     // between the clear and the entry, so subtract that part. Only
     // applies when there is no baseline at or before the clear;
     // otherwise the baseline-based total above already stands.
     let firstAfter: Session | null = null
     for (const s of data.sessions) {
-      if (s.gameId !== game.id || s.source !== "adjustment" || !s.overwrite) {
-        continue
-      }
+      if (s.gameId !== game.id || s.source !== "adjustment") continue
       if (s.startedAt <= clearedAt) continue
       if (!firstAfter || s.startedAt < firstAfter.startedAt) firstAfter = s
     }
@@ -674,7 +643,7 @@ export function gameClearedTotalSec(
           between += s.durationSec
         }
       }
-      total = firstAfter.durationSec - between
+      total = Math.max(0, firstAfter.durationSec) - between
     }
   }
   if (
@@ -685,7 +654,7 @@ export function gameClearedTotalSec(
   ) {
     total += activeElapsedSec(data.active, Math.min(now, clearedAt))
   }
-  return total
+  return Math.max(0, total)
 }
 
 // ---------- genres ----------
@@ -731,7 +700,7 @@ export function sortGames(
 ): Game[] {
   const totalSec = new Map<string, number>()
   const lastPlayedAt = new Map<string, number>()
-  // Totals follow the overwrite-baseline cumulative (v0.12.23);
+  // Totals follow the overwrite-baseline cumulative;
   // "last played" ignores adjustments.
   for (const g of games) {
     totalSec.set(g.id, gameTotalSec(data, g.id))
@@ -831,7 +800,7 @@ export function computeStats(
   const { from, to } = periodRange(period, now)
   // Adjustment sessions are bookkeeping. In the all-time ("all")
   // period the total, ranking and platform share use each game's
-  // cumulative total with overwrite baselines applied (v0.12.23), so
+  // cumulative total with overwrite baselines applied, so
   // sessions ignored by an overwrite never double-count. In
   // week/month/year adjustments are excluded entirely, and they
   // never appear in the daily/monthly graph buckets, play days,
