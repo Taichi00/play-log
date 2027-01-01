@@ -6259,43 +6259,240 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
 
 // ---------- settings tab ----------
 
+// 設定タブ（v0.17.0で階層化）。
+// ルートは「表示（テーマ）」とアイコン付き入口行だけに絞り、
+// IGDB連携・バックアップ・PlayLogについて・診断はサブ画面へpushする。
+// よく触るテーマと終了ボタンはルートに残し、診断は一番奥に置く。
+
+// iOS標準の設定アプリ風アイコンタイル（色付き角丸＋白アイコン）。
+function SettingsIconTile({ icon, color }: { icon: string; color: string }) {
+  return (
+    <ZStack frame={{ width: 28, height: 28 }}>
+      <RoundedRectangle fill={color} frame={{ width: 28, height: 28 }} cornerRadius={7} />
+      <Image systemName={icon} font={15} foregroundStyle="white" />
+    </ZStack>
+  )
+}
+
+// ルートの入口行。右側に現在値（任意）とシェブロンを出す。
+function SettingsNavRow({
+  icon,
+  color,
+  title,
+  value,
+  onTap,
+}: {
+  icon: string
+  color: string
+  title: string
+  value?: string
+  onTap: () => void
+}) {
+  return (
+    <HStack
+      spacing={12}
+      frame={{ maxWidth: "infinity", alignment: "leading" }}
+      contentShape={{ type: "rect", cornerRadius: 0 }}
+      onTapGesture={onTap}
+    >
+      <SettingsIconTile icon={icon} color={color} />
+      <Text foregroundStyle="label">{title}</Text>
+      <Spacer />
+      {value ? <Text foregroundStyle="secondaryLabel">{value}</Text> : null}
+      <Image
+        systemName="chevron.right"
+        font={13}
+        fontWeight="semibold"
+        foregroundStyle="tertiaryLabel"
+      />
+    </HStack>
+  )
+}
+
 function SettingsTab({ ctx }: { ctx: Ctx }) {
+  const path = useObservable<string[]>([])
+  // サブ画面から戻ったときにIGDB連携の「設定済み/未設定」表示を
+  // 更新するため、pathの変化で再描画させる。
+  const [, setPathTick] = useState(0)
+  useEffect(() => {
+    const cb = () => setPathTick((t) => t + 1)
+    path.subscribe(cb)
+    return () => path.unsubscribe(cb)
+  }, [])
+  const push = (page: string) => path.setValue([...path.value, page])
+  const credentials = getCredentials()
+  const igdbConfigured = !!(credentials.clientId && credentials.clientSecret)
+
+  const subPage = (page: string) => {
+    switch (page) {
+      case "igdb":
+        return <SettingsIgdbPage ctx={ctx} />
+      case "backup":
+        return <SettingsBackupPage ctx={ctx} />
+      case "about":
+        return <SettingsAboutPage ctx={ctx} />
+      case "diag":
+        return <SettingsDiagPage ctx={ctx} />
+      default:
+        return <Text> </Text>
+    }
+  }
+
+  return (
+    <NavigationStack path={path} preferredColorScheme={appearancePref()}>
+      <List
+        listStyle="plain"
+        navigationTitle="設定"
+        navigationBarTitleDisplayMode="inline"
+        safeAreaInset={miniPlayerInset(!!ctx.data.active)}
+        navigationDestination={
+          <NavigationDestination>
+            {(page: string) => subPage(page)}
+          </NavigationDestination>
+        }
+      >
+        <Section>
+          {/* テーマはコンボボックス（メニュー形式Picker）。
+              行の右側に現在値とシェブロンが出て、タップで選ぶ。 */}
+          <Picker
+            value={ctx.data.settings?.appearance ?? "system"}
+            onChanged={(v: any) => {
+              ctx.updateSettings({ appearance: v })
+            }}
+            pickerStyle="menu"
+            label={
+              <HStack spacing={12}>
+                <SettingsIconTile icon="circle.lefthalf.filled" color="#2F3542" />
+                <Text foregroundStyle="label">テーマ</Text>
+              </HStack>
+            }
+          >
+            <Text tag="system">システム</Text>
+            <Text tag="light">ライト</Text>
+            <Text tag="dark">ダーク</Text>
+          </Picker>
+          <SettingsNavRow
+            icon="key.fill"
+            color="#6C5CE7"
+            title="IGDB連携"
+            value={igdbConfigured ? "設定済み" : "未設定"}
+            onTap={() => push("igdb")}
+          />
+          <SettingsNavRow
+            icon="externaldrive.fill"
+            color="#00B894"
+            title="バックアップと復元"
+            onTap={() => push("backup")}
+          />
+          <SettingsNavRow
+            icon="info.circle.fill"
+            color="#0984E3"
+            title="PlayLogについて"
+            value="0.17.0"
+            onTap={() => push("about")}
+          />
+          <SettingsNavRow
+            icon="stethoscope"
+            color="#FF8A3D"
+            title="診断"
+            onTap={() => push("diag")}
+          />
+        </Section>
+
+        <Section>
+          <Button
+            title="アプリを終了"
+            systemImage="power"
+            role="destructive"
+            action={() => {
+              void (async () => {
+                try {
+                  const ok = await Dialog.confirm({
+                    title: "アプリを終了しますか？",
+                    message: ctx.data.active
+                      ? "計測中のタイマーはそのまま継続し、次回起動時に続きから表示されます。"
+                      : "記録は保存済みです。",
+                    cancelLabel: "キャンセル",
+                    confirmLabel: "終了する",
+                  })
+                  if (ok) Script.exit()
+                } catch (e) {
+                  // ダイアログを出せない場合は何もしない。
+                }
+              })()
+            }}
+          />
+        </Section>
+      </List>
+    </NavigationStack>
+  )
+}
+
+function SettingsIgdbPage({ ctx }: { ctx: Ctx }) {
   const initial = getCredentials()
   const [clientId, setClientId] = useState(initial.clientId)
   const [clientSecret, setClientSecret] = useState(initial.clientSecret)
   const [status, setStatus] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [coverDiag, setCoverDiag] = useState(getLiveActivityCoverDiag())
-  const [intentDiag, setIntentDiag] = useState(() => {
-    try {
-      return (
-        Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
-        "未実行（Live Activityのボタンを押すと記録）"
-      )
-    } catch (e) {
-      return "取得不可"
-    }
-  })
 
-  async function testLiveActivityCover() {
-    const game =
-      ctx.data.games.find((g) => g.id === ctx.data.active?.gameId) ??
-      ctx.data.games.find((g) => g.coverFile)
-    if (!game) {
-      setCoverDiag("テスト対象なし（カバー付きゲームが未登録）")
-      return
-    }
-    await prepareLiveActivityCover(game)
-    setCoverDiag(getLiveActivityCoverDiag())
-    try {
-      setIntentDiag(
-        Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
-          "未実行（Live Activityのボタンを押すと記録）"
-      )
-    } catch (e) {
-      // Keep the previous diagnostic.
-    }
-  }
+  return (
+    <List
+      listStyle="plain"
+      navigationTitle="IGDB連携"
+      navigationBarTitleDisplayMode="inline"
+      safeAreaInset={miniPlayerInset(!!ctx.data.active)}
+    >
+      <Section
+        header={<Text>認証情報</Text>}
+        footer={
+          <Text>
+            Twitch Developer Consoleで登録したアプリのClient IDとClient
+            Secretを入力してください。どちらもこのiPhoneのKeychainにだけ保存され、バックアップには含まれません。
+          </Text>
+        }
+      >
+        <TextField
+          title="Client ID"
+          value={clientId}
+          onChanged={setClientId}
+          prompt="Client ID"
+        />
+        <SecureField
+          title="Client Secret"
+          value={clientSecret}
+          onChanged={setClientSecret}
+          prompt="Client Secret"
+        />
+        <Button
+          title="認証情報を保存"
+          disabled={!clientId.trim() || !clientSecret.trim()}
+          action={() => {
+            saveCredentials(clientId, clientSecret)
+            setStatus("認証情報を保存しました。ゲーム追加から検索できます。")
+          }}
+        />
+        <Button
+          title="認証情報を削除"
+          role="destructive"
+          action={() => {
+            clearCredentials()
+            setClientId("")
+            setClientSecret("")
+            setStatus("認証情報を削除しました。")
+          }}
+        />
+        {status ? (
+          <Text font={13} foregroundStyle="secondaryLabel">
+            {status}
+          </Text>
+        ) : null}
+      </Section>
+    </List>
+  )
+}
+
+function SettingsBackupPage({ ctx }: { ctx: Ctx }) {
+  const [status, setStatus] = useState("")
+  const [busy, setBusy] = useState(false)
 
   async function exportBackup() {
     if (busy) return
@@ -6399,161 +6596,140 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
   }
 
   return (
-    <NavigationStack preferredColorScheme={appearancePref()}>
-      <List listStyle="plain" navigationTitle="設定" navigationBarTitleDisplayMode="inline" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
-        <Section header={<Text>表示</Text>}>
-          <Picker
-            value={ctx.data.settings?.appearance ?? "system"}
-            onChanged={(v: any) => {
-              ctx.updateSettings({ appearance: v })
-            }}
-            pickerStyle="segmented"
-            label={<Text>テーマ</Text>}
-          >
-            <Text tag="system">システム</Text>
-            <Text tag="light">ライト</Text>
-            <Text tag="dark">ダーク</Text>
-          </Picker>
-        </Section>
+    <List
+      listStyle="plain"
+      navigationTitle="バックアップと復元"
+      navigationBarTitleDisplayMode="inline"
+      safeAreaInset={miniPlayerInset(!!ctx.data.active)}
+    >
+      <Section
+        header={<Text>書き出し</Text>}
+        footer={
+          <Text>
+            ゲーム・セッション・投稿をJSONで書き出します。認証情報と計測中のタイマーは含まれません。データはこのiPhone内の
+            Documents/PlayLog に保存されています。
+          </Text>
+        }
+      >
+        <Button
+          title="ファイルに書き出す"
+          systemImage="square.and.arrow.up"
+          disabled={busy}
+          action={() => void exportBackup()}
+        />
+        <Button
+          title="共有シートで送る"
+          systemImage="square.and.arrow.up.on.square"
+          disabled={busy}
+          action={() => void shareBackup()}
+        />
+        <Button
+          title="JSONをコピー"
+          systemImage="doc.on.doc"
+          action={() => void copyBackup()}
+        />
+      </Section>
 
-        <Section
-          header={<Text>IGDB連携</Text>}
-          footer={
-            <Text>
-              Twitch Developer Consoleで登録したアプリのClient IDとClient
-              Secretを入力してください。どちらもこのiPhoneのKeychainにだけ保存され、バックアップには含まれません。
-            </Text>
-          }
-        >
-          <TextField
-            title="Client ID"
-            value={clientId}
-            onChanged={setClientId}
-            prompt="Client ID"
-          />
-          <SecureField
-            title="Client Secret"
-            value={clientSecret}
-            onChanged={setClientSecret}
-            prompt="Client Secret"
-          />
-          <Button
-            title="認証情報を保存"
-            disabled={!clientId.trim() || !clientSecret.trim()}
-            action={() => {
-              saveCredentials(clientId, clientSecret)
-              setStatus("認証情報を保存しました。ゲーム追加から検索できます。")
-            }}
-          />
-          <Button
-            title="認証情報を削除"
-            role="destructive"
-            action={() => {
-              clearCredentials()
-              setClientId("")
-              setClientSecret("")
-              setStatus("認証情報を削除しました。")
-            }}
-          />
-        </Section>
+      <Section header={<Text>復元</Text>}>
+        <Button
+          title="バックアップから復元"
+          systemImage="square.and.arrow.down"
+          disabled={busy}
+          action={() => void importBackup()}
+        />
+        {status ? (
+          <Text font={13} foregroundStyle="secondaryLabel">
+            {status}
+          </Text>
+        ) : null}
+      </Section>
+    </List>
+  )
+}
 
-        <Section
-          header={<Text>バックアップ</Text>}
-          footer={
-            <Text>
-              ゲーム・セッション・投稿をJSONで書き出します。認証情報と計測中のタイマーは含まれません。データはこのiPhone内の
-              Documents/PlayLog に保存されています。
-            </Text>
-          }
-        >
-          <Button
-            title="ファイルに書き出す"
-            systemImage="square.and.arrow.up"
-            disabled={busy}
-            action={() => void exportBackup()}
-          />
-          <Button
-            title="共有シートで送る"
-            systemImage="square.and.arrow.up.on.square"
-            disabled={busy}
-            action={() => void shareBackup()}
-          />
-          <Button
-            title="JSONをコピー"
-            systemImage="doc.on.doc"
-            action={() => void copyBackup()}
-          />
-          <Button
-            title="バックアップから復元"
-            systemImage="square.and.arrow.down"
-            disabled={busy}
-            action={() => void importBackup()}
-          />
-          {status ? (
-            <Text font={13} foregroundStyle="secondaryLabel">
-              {status}
-            </Text>
-          ) : null}
-        </Section>
+function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
+  return (
+    <List
+      listStyle="plain"
+      navigationTitle="PlayLogについて"
+      navigationBarTitleDisplayMode="inline"
+      safeAreaInset={miniPlayerInset(!!ctx.data.active)}
+    >
+      <Section>
+        <LabeledContent title="バージョン">
+          <Text>0.17.0</Text>
+        </LabeledContent>
+        <LabeledContent title="登録ゲーム">
+          <Text>{ctx.data.games.length}本</Text>
+        </LabeledContent>
+        <LabeledContent title="セッション">
+          <Text>{ctx.data.sessions.length}件</Text>
+        </LabeledContent>
+        <LabeledContent title="投稿">
+          <Text>{ctx.data.posts.length}件</Text>
+        </LabeledContent>
+      </Section>
+    </List>
+  )
+}
 
-        <Section
-          header={<Text>診断</Text>}
-          footer={
-            <Text>
-              Live Activityにカバー画像を出す準備の結果です。プレイ開始時か、下のテストで更新されます。
-            </Text>
-          }
-        >
-          <Text font={13}>Live Activityカバー: {coverDiag}</Text>
-          <Text font={13}>一時停止ボタン: {intentDiag}</Text>
-          <Button
-            title="カバー準備をテスト"
-            systemImage="photo"
-            action={() => void testLiveActivityCover()}
-          />
-        </Section>
+function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
+  const [coverDiag, setCoverDiag] = useState(getLiveActivityCoverDiag())
+  const [intentDiag, setIntentDiag] = useState(() => {
+    try {
+      return (
+        Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
+        "未実行（Live Activityのボタンを押すと記録）"
+      )
+    } catch (e) {
+      return "取得不可"
+    }
+  })
 
-        <Section header={<Text>PlayLogについて</Text>}>
-          <LabeledContent title="バージョン">
-            <Text>0.16.4</Text>
-          </LabeledContent>
-          <LabeledContent title="登録ゲーム">
-            <Text>{ctx.data.games.length}本</Text>
-          </LabeledContent>
-          <LabeledContent title="セッション">
-            <Text>{ctx.data.sessions.length}件</Text>
-          </LabeledContent>
-          <LabeledContent title="投稿">
-            <Text>{ctx.data.posts.length}件</Text>
-          </LabeledContent>
-        </Section>
+  async function testLiveActivityCover() {
+    const game =
+      ctx.data.games.find((g) => g.id === ctx.data.active?.gameId) ??
+      ctx.data.games.find((g) => g.coverFile)
+    if (!game) {
+      setCoverDiag("テスト対象なし（カバー付きゲームが未登録）")
+      return
+    }
+    await prepareLiveActivityCover(game)
+    setCoverDiag(getLiveActivityCoverDiag())
+    try {
+      setIntentDiag(
+        Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
+          "未実行（Live Activityのボタンを押すと記録）"
+      )
+    } catch (e) {
+      // Keep the previous diagnostic.
+    }
+  }
 
-        <Section>
-          <Button
-            title="アプリを終了"
-            systemImage="power"
-            role="destructive"
-            action={() => {
-              void (async () => {
-                try {
-                  const ok = await Dialog.confirm({
-                    title: "アプリを終了しますか？",
-                    message: ctx.data.active
-                      ? "計測中のタイマーはそのまま継続し、次回起動時に続きから表示されます。"
-                      : "記録は保存済みです。",
-                    cancelLabel: "キャンセル",
-                    confirmLabel: "終了する",
-                  })
-                  if (ok) Script.exit()
-                } catch (e) {
-                  // ダイアログを出せない場合は何もしない。
-                }
-              })()
-            }}
-          />
-        </Section>
-      </List>
-    </NavigationStack>
+  return (
+    <List
+      listStyle="plain"
+      navigationTitle="診断"
+      navigationBarTitleDisplayMode="inline"
+      safeAreaInset={miniPlayerInset(!!ctx.data.active)}
+    >
+      <Section
+        header={<Text>Live Activity</Text>}
+        footer={
+          <Text>
+            Live Activityにカバー画像を出す準備の結果です。プレイ開始時か、下のテストで更新されます。
+          </Text>
+        }
+      >
+        <Text font={13}>Live Activityカバー: {coverDiag}</Text>
+        <Text font={13}>一時停止ボタン: {intentDiag}</Text>
+        <Button
+          title="カバー準備をテスト"
+          systemImage="photo"
+          action={() => void testLiveActivityCover()}
+        />
+      </Section>
+    </List>
   )
 }
 
