@@ -1657,13 +1657,13 @@ function FeedDivider() {
   )
 }
 
-// セッションごとの交互背景。白（systemBackground）と薄いグレー
-// （secondarySystemBackground）をシステムカラーで切り替えるので
-// ダークモードでも自然に追従する。
-function timelineRowBackground(striped: boolean) {
+// フィードの背景色分け（v0.14.1）。セッション見出し行だけ薄いグレー
+// （secondarySystemBackground）にし、投稿行・日付見出し・クリア行は
+// 通常背景（systemBackground）。システムカラーなのでダーク追従する。
+function timelineRowBackground(gray: boolean) {
   return (
     <Rectangle
-      fill={striped ? "secondarySystemBackground" : "systemBackground"}
+      fill={gray ? "secondarySystemBackground" : "systemBackground"}
     />
   )
 }
@@ -1674,13 +1674,11 @@ function timelineRowBackground(striped: boolean) {
 function TimelineSessionHeader({
   ctx,
   entry,
-  striped,
   namespace,
   onTap,
 }: {
   ctx: Ctx
   entry: TimelineEntry
-  striped: boolean
   namespace?: any
   onTap: () => void
 }) {
@@ -1702,7 +1700,7 @@ function TimelineSessionHeader({
       listRowInsets={0}
       // 分割線はFeedDividerで自前描画するのでネイティブは常に消す
       listRowSeparator="hidden"
-      listRowBackground={timelineRowBackground(striped)}
+      listRowBackground={timelineRowBackground(true)}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
       contextMenu={timelineHeaderContextMenu(ctx, entry)}
@@ -1784,18 +1782,16 @@ function TimelineSessionHeader({
   )
 }
 
-// クリアイベント行。セッション見出しと同じ交互背景の数え方に含め、
-// タップで詳細へ、長押しでプレイ開始（見出しと同じ操作）。
+// クリアイベント行。通常背景で、タップで詳細へ、長押しでプレイ開始
+// （見出しと同じ操作）。
 function TimelineClearRow({
   ctx,
   entry,
-  striped,
   namespace,
   onTap,
 }: {
   ctx: Ctx
   entry: TimelineEntry
-  striped: boolean
   namespace?: any
   onTap: () => void
 }) {
@@ -1805,7 +1801,7 @@ function TimelineClearRow({
       frame={{ maxWidth: "infinity", alignment: "leading" }}
       listRowInsets={0}
       listRowSeparator="hidden"
-      listRowBackground={timelineRowBackground(striped)}
+      listRowBackground={timelineRowBackground(false)}
       contentShape={{ type: "rect", cornerRadius: 0 }}
       onTapGesture={onTap}
       contextMenu={timelineHeaderContextMenu(ctx, entry)}
@@ -1862,13 +1858,11 @@ function TimelineClearRow({
 function TimelinePostRow({
   post,
   isLast,
-  striped,
   onEdit,
   onDelete,
 }: {
   post: Post
   isLast: boolean
-  striped: boolean
   onEdit: () => void
   onDelete: () => void
 }) {
@@ -1885,7 +1879,7 @@ function TimelinePostRow({
       listRowInsets={0}
       // 投稿ごとに全幅の分割線（FeedDivider）を出す
       listRowSeparator="hidden"
-      listRowBackground={timelineRowBackground(striped)}
+      listRowBackground={timelineRowBackground(false)}
       contextMenu={{
         menuItems: (
           <Group>
@@ -1952,9 +1946,6 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
   const timeline = buildTimeline(data)
-  // 背景の交互色は日付グループをまたいでも全体で交互になるよう、
-  // 表示順の通し番号で判定する
-  const entryIndex = new Map(timeline.map((entry, i) => [entry.key, i]))
   const daySections: { key: string; title: string; entries: TimelineEntry[] }[] =
     []
   for (const entry of timeline) {
@@ -2035,9 +2026,6 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
       >
         {daySections.length ? (
           daySections.map((section) => {
-            // 日付見出しの背景は直下の最初のセッションと同色にする
-            const firstStriped =
-              ((entryIndex.get(section.entries[0].key) ?? 0) % 2) === 1
             return (
             <Section key={section.key}>
               {/* Section headerはデフォルトインセットで右に寄るため、
@@ -2050,19 +2038,17 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                 padding={{ top: 14, bottom: 2, horizontal: 20 }}
                 listRowInsets={0}
                 listRowSeparator="hidden"
-                listRowBackground={timelineRowBackground(firstStriped)}
+                listRowBackground={timelineRowBackground(false)}
               >
                 {section.title}
               </Text>
               {section.entries.flatMap((entry) => {
-                const striped = (entryIndex.get(entry.key) ?? 0) % 2 === 1
                 if (entry.cleared) {
                   return [
                     <TimelineClearRow
                       key={entry.key}
                       ctx={ctx}
                       entry={entry}
-                      striped={striped}
                       namespace={namespace}
                       onTap={() => openDetail(entry)}
                     />,
@@ -2073,7 +2059,6 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                     key={entry.key}
                     ctx={ctx}
                     entry={entry}
-                    striped={striped}
                     namespace={namespace}
                     onTap={() => openDetail(entry)}
                   />,
@@ -2082,7 +2067,6 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
                       key={post.id}
                       post={post}
                       isLast={i === entry.posts.length - 1}
-                      striped={striped}
                       onEdit={() => setEditingPost(post)}
                       onDelete={() => deletePost(post)}
                     />
@@ -5528,7 +5512,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.14.0</Text>
+            <Text>0.14.1</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
