@@ -85,9 +85,12 @@ export type ActiveTimer = {
 export type GameSort = "recent" | "playtime" | "title" | "registered"
 export type GameViewMode = "list" | "grid"
 
+export type Appearance = "system" | "light" | "dark"
+
 export type PlayLogSettings = {
   gameSort?: GameSort
   gameViewMode?: GameViewMode
+  appearance?: Appearance
 }
 
 export type PlayLogData = {
@@ -356,6 +359,9 @@ function sanitize(raw: any): PlayLogData {
     }
     if (["list", "grid"].includes(raw.settings.gameViewMode)) {
       settings.gameViewMode = raw.settings.gameViewMode
+    }
+    if (["system", "light", "dark"].includes(raw.settings.appearance)) {
+      settings.appearance = raw.settings.appearance
     }
     data.settings = settings
   }

@@ -43,6 +43,7 @@ import {
   VStack,
   ZStack,
   DatePicker,
+  useColorScheme,
   useEffect,
   useObservable,
   useRef,
@@ -120,6 +121,28 @@ declare const withAnimation: any
 declare const Storage: any
 
 const ACCENT = "#6C5CE7"
+
+// 実効カラースキーム（設定のテーマ上書き込み）。Appが描画のたびに
+// 更新し、CoverImage等の小さな部品がctx経由なしで参照する。
+// useColorScheme()はシステム外観を購読するので、システム切替でも
+// Appが再描画され、この値も追従する。
+let effectiveScheme: "light" | "dark" = "light"
+// 設定のテーマ指定そのもの（systemはundefined=システム追従）。
+// シートは独立したpresentation境界のため、各NavigationStackに
+// preferredColorSchemeとして渡して強制テーマを伝播させる。
+let appearancePreference: "light" | "dark" | undefined = undefined
+function appearancePref() {
+  return appearancePreference
+}
+
+// カバー枠線: ライトでは黒・透明度80%、ダークでは白・透明度80%。
+// ゲーム詳細の大カバーだけは背景がカバー色テーマのため白固定。
+function coverOutlineColor(whiteFixed = false): string {
+  if (whiteFixed || effectiveScheme === "dark") {
+    return "rgba(255,255,255,0.2)"
+  }
+  return "rgba(0,0,0,0.2)"
+}
 
 // リスト行カバーの共通サイズ（ゲームタブ／フィードで統一）
 const LIST_COVER = { width: 44, height: 58, cornerRadius: 8 }
@@ -281,6 +304,8 @@ function CircleIconButton({
 
 type Ctx = {
   data: PlayLogData
+  // 実効カラースキーム（設定のシステム/ライト/ダークを解決済み）
+  scheme: "light" | "dark"
   // Live view of the same data. Pushed destination pages are not
   // recreated when App re-renders, and reading dataObs.value in a
   // component body does not subscribe it (Scripting tracks reads
@@ -304,6 +329,7 @@ type Ctx = {
 }
 
 function App() {
+  const systemScheme = useColorScheme()
   const selection = useObservable<string>("feed")
   // ゲームタブのナビゲーションpath（初期表示は「すべてのゲーム」）。
   const gamesPath = useObservable<string[]>(["all"])
@@ -761,7 +787,14 @@ function App() {
     })
   }
 
+  const appearance = data.settings?.appearance ?? "system"
+  const scheme: "light" | "dark" =
+    appearance === "system" ? systemScheme : appearance
+  effectiveScheme = scheme
+  appearancePreference = appearance === "system" ? undefined : appearance
+
   const ctx: Ctx = {
+    scheme,
     // Getter, not a snapshot: a ctx captured by a pushed page or sheet
     // still reads the latest data instead of reverting newer changes
     // when it spreads ctx.data into an update.
@@ -801,7 +834,13 @@ function App() {
   return (
     <NamespaceReader>
       {(namespace: any) => (
-        <ZStack alignment="bottom" tint={ACCENT}>
+        <ZStack
+          alignment="bottom"
+          tint={ACCENT}
+          preferredColorScheme={
+            appearance === "system" ? undefined : appearance
+          }
+        >
           <Group
             sheet={{
               isPresented: showPlaying && !!data.active,
@@ -982,12 +1021,15 @@ function CoverImage({
   height,
   cornerRadius = 8,
   shadow = false,
+  whiteOutline = false,
 }: {
   game: Game
   width: number
   height: number
   cornerRadius?: number
   shadow?: boolean
+  // ゲーム詳細の大カバー用: ライト/ダークに関わらず白枠線固定
+  whiteOutline?: boolean
 }) {
   const path = coverPath(game)
   const placeholder = (
@@ -1000,12 +1042,13 @@ function CoverImage({
   const shadowProp = shadow
     ? { color: "rgba(0,0,0,0.3)", radius: 16, y: 8 }
     : undefined
-  // グレー・透明度80%（不透明度20%）の枠線。角丸に沿わせる。
+  // ライト黒/ダーク白・透明度80%（不透明度20%）の枠線。
+  // ゲーム詳細の大カバーだけ白固定。角丸に沿わせる。
   const outline = (
     <RoundedRectangle
       fill="clear"
       stroke={{
-        shapeStyle: "rgba(128,128,128,0.2)",
+        shapeStyle: coverOutlineColor(whiteOutline),
         strokeStyle: { lineWidth: 1 },
       }}
       frame={{ width, height }}
@@ -1576,7 +1619,11 @@ function timelineHeaderContextMenu(ctx: Ctx, entry: TimelineEntry) {
 function FeedDivider() {
   return (
     <Rectangle
-      fill="rgba(120,120,128,0.32)"
+      fill={
+        effectiveScheme === "dark"
+          ? "rgba(255,255,255,0.18)"
+          : "rgba(0,0,0,0.16)"
+      }
       frame={{ maxWidth: "infinity", height: 0.5 }}
     />
   )
@@ -1909,7 +1956,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   return (
     <NamespaceReader>
       {(namespace: any) => (
-    <NavigationStack path={path}>
+    <NavigationStack path={path} preferredColorScheme={appearancePref()}>
       <List
         listStyle="plain"
         navigationTitle="PlayLog"
@@ -2047,7 +2094,7 @@ function EditPostSheet({
 }) {
   const [text, setText] = useState(post.text)
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
         navigationTitle="投稿を編集"
         navigationBarTitleDisplayMode="inline"
@@ -2135,6 +2182,7 @@ function PlayingSheet({
 
   return (
     <NavigationStack
+      preferredColorScheme={appearancePref()}
       navigationTransition={
         namespace
           ? { type: "zoom", namespace, sourceID: "playing" }
@@ -3059,7 +3107,7 @@ function GamesRoot({
   const data = useData(ctx)
   const push = (page: string) => path.setValue([...path.value, page])
   return (
-    <NavigationStack path={path}>
+    <NavigationStack path={path} preferredColorScheme={appearancePref()}>
       <List
         listStyle="plain"
         navigationTitle="ゲーム"
@@ -3215,13 +3263,17 @@ function GameDetail({
     ? theme.dark
       ? "rgba(255,255,255,0.28)"
       : "rgba(0,0,0,0.16)"
-    : "rgba(120,120,128,0.35)"
+    : ctx.scheme === "dark"
+      ? "rgba(255,255,255,0.28)"
+      : "rgba(0,0,0,0.16)"
   // 編集スワイプボタンは背景に合わせて白か黒の半透明
   const editTint = theme
     ? theme.dark
       ? "rgba(255,255,255,0.35)"
       : "rgba(0,0,0,0.35)"
-    : "rgba(120,120,128,0.35)"
+    : ctx.scheme === "dark"
+      ? "rgba(255,255,255,0.35)"
+      : "rgba(0,0,0,0.35)"
   const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
   const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
   // Estimated main-story clear time (IGDB hastily) vs. own play time.
@@ -3448,6 +3500,7 @@ function GameDetail({
             height={266}
             cornerRadius={12}
             shadow
+            whiteOutline
           />
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
@@ -3882,7 +3935,7 @@ function CoverPickerSheet({
   }
 
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <ScrollView
         navigationTitle="カバー画像を変更"
         navigationBarTitleDisplayMode="inline"
@@ -3940,7 +3993,7 @@ function CoverPickerSheet({
                         <RoundedRectangle
                           fill="clear"
                           stroke={{
-                            shapeStyle: "rgba(128,128,128,0.2)",
+                            shapeStyle: coverOutlineColor(),
                             strokeStyle: { lineWidth: 1 },
                           }}
                           frame={{ width: 104, height: 139 }}
@@ -4026,7 +4079,7 @@ function ClearRecordSheet({
   )
   const valid = unknownDate || date <= Date.now()
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
         navigationTitle={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
         navigationBarTitleDisplayMode="inline"
@@ -4102,7 +4155,7 @@ function AdjustPlayTimeSheet({
     ? Math.round((parsedHours * 60 + parsedMinutes) * 60)
     : 0
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
         navigationTitle="プレイ時間を調整"
         navigationBarTitleDisplayMode="inline"
@@ -4174,7 +4227,7 @@ function SessionEditSheet({
   const parsed = Number(minutes)
   const valid = Number.isFinite(parsed) && parsed > 0
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
         navigationTitle={session ? "記録を編集" : "手入力で記録"}
         navigationBarTitleDisplayMode="inline"
@@ -4302,7 +4355,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   }
 
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
         navigationTitle="ゲームを追加"
         navigationBarTitleDisplayMode="inline"
@@ -4366,7 +4419,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
                   <RoundedRectangle
                     fill="clear"
                     stroke={{
-                      shapeStyle: "rgba(128,128,128,0.2)",
+                      shapeStyle: coverOutlineColor(),
                       strokeStyle: { lineWidth: 1 },
                     }}
                     frame={{ width: 40, height: 53 }}
@@ -4445,7 +4498,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const maxDaily = Math.max(1, ...stats.daily.map((d) => d.sec))
 
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <List listStyle="plain" navigationTitle="統計" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
         <Section>
           <Picker
@@ -4741,8 +4794,23 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
   }
 
   return (
-    <NavigationStack>
+    <NavigationStack preferredColorScheme={appearancePref()}>
       <List listStyle="plain" navigationTitle="設定" safeAreaInset={miniPlayerInset(!!ctx.data.active)}>
+        <Section header={<Text>表示</Text>}>
+          <Picker
+            value={ctx.data.settings?.appearance ?? "system"}
+            onChanged={(v: any) => {
+              ctx.updateSettings({ appearance: v })
+            }}
+            pickerStyle="segmented"
+            label={<Text>テーマ</Text>}
+          >
+            <Text tag="system">システム</Text>
+            <Text tag="light">ライト</Text>
+            <Text tag="dark">ダーク</Text>
+          </Picker>
+        </Section>
+
         <Section
           header={<Text>IGDB連携</Text>}
           footer={
@@ -4842,7 +4910,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.29</Text>
+            <Text>0.12.30</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
