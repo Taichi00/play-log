@@ -287,7 +287,6 @@ type Ctx = {
   // inside JSX); pages use the useData hook, which subscribes
   // explicitly and forces a re-render on every update.
   dataObs: { value: PlayLogData; setValue: (next: PlayLogData) => void }
-  now: number
   update: (next: PlayLogData) => void
   // Settings-only update based on the latest data (never a stale ctx).
   updateSettings: (patch: Partial<PlayLogSettings>) => void
@@ -314,7 +313,6 @@ function App() {
   const [data, setData] = useState<PlayLogData>(emptyData())
   const dataObs = useObservable<PlayLogData>(emptyData())
   const [loaded, setLoaded] = useState(false)
-  const [now, setNow] = useState(Date.now())
   const [showPlaying, setShowPlaying] = useState(false)
   // 開くたびに増やし、PlayingSheetをkeyで再マウントさせて
   // フェードインを毎回最初から実行させる。
@@ -385,8 +383,6 @@ function App() {
       void migrateCoversToHiRes()
       void backfillGameMeta()
     })()
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
   }, [])
 
   // While the app is open, watch for Live Activity button taps:
@@ -776,7 +772,6 @@ function App() {
       return dataRef.current
     },
     dataObs,
-    now,
     update,
     updateSettings,
     startTimer,
@@ -884,6 +879,44 @@ function App() {
   )
 }
 
+// 経過時間だけを毎秒更新する最小コンポーネント。
+// 以前はApp全体で毎秒nowを更新していたため、開いているメニュー等の
+// スクロールがリセットされていた。tickをこのTextだけに局所化し、
+// 一時停止中はinterval自体を回さない。
+function ElapsedText({
+  active,
+  font,
+  fontWeight,
+  foregroundStyle,
+  lineLimit,
+}: {
+  active: ActiveTimer
+  font?: number
+  fontWeight?: string
+  foregroundStyle?: string
+  lineLimit?: number
+}) {
+  const [now, setNow] = useState(Date.now())
+  const running = !isPaused(active)
+  useEffect(() => {
+    if (!running) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [running, active.runningSince])
+  return (
+    <Text
+      font={font}
+      fontWeight={fontWeight}
+      monospaced
+      lineLimit={lineLimit}
+      foregroundStyle={foregroundStyle}
+    >
+      {fmtClock(activeElapsedSec(active, now))}
+    </Text>
+  )
+}
+
 // タブバーの上に浮くミニプレイヤー（計測中のみ・全タブ共通表示）。
 // カバー小サムネ・ゲーム名・機種/一時停止中・経過時間・一時停止/再開ボタン。
 // タップでプレイヤーシート（投稿フォーム＋終了・破棄）が開く。
@@ -932,14 +965,12 @@ function MiniPlayer({
           {paused ? "一時停止中" : game.platform}
         </Text>
       </VStack>
-      <Text
+      <ElapsedText
+        active={active}
         font={17}
         fontWeight="semibold"
-        monospaced
         foregroundStyle={paused ? "secondaryLabel" : undefined}
-      >
-        {fmtClock(activeElapsedSec(active, ctx.now))}
-      </Text>
+      />
       <Button
         title=""
         buttonStyle="borderless"
@@ -1260,13 +1291,13 @@ type TimelineEntry = {
   // 計測中セッション（最上部に表示）
   active?: boolean
   paused?: boolean
-  elapsedSec?: number
+  activeTimer?: ActiveTimer
   // クリアイベント行（セッション見出しとは別行）
   cleared?: boolean
   posts: Post[]
 }
 
-function buildTimeline(data: PlayLogData, now: number): TimelineEntry[] {
+function buildTimeline(data: PlayLogData): TimelineEntry[] {
   const gameById = new Map(data.games.map((g) => [g.id, g]))
   const postsBySession = new Map<string, Post[]>()
   for (const post of data.posts) {
@@ -1292,7 +1323,7 @@ function buildTimeline(data: PlayLogData, now: number): TimelineEntry[] {
         startedAt: data.active.startedAt,
         active: true,
         paused: isPaused(data.active),
-        elapsedSec: activeElapsedSec(data.active, now),
+        activeTimer: data.active,
         posts: sessionPosts(data.active.id),
       })
     }
@@ -1425,10 +1456,7 @@ function TimelineSessionHeader({
 }) {
   // プラットフォームはPlatformBadgeで出すので、metaには含めない
   const meta = entry.active
-    ? [
-        entry.paused ? "一時停止中" : "プレイ中",
-        fmtClock(entry.elapsedSec ?? 0),
-      ].join(" ・ ")
+    ? null
     : [
         entry.endedAt
           ? `${fmtTime(entry.startedAt)}〜${fmtTime(entry.endedAt)}`
@@ -1471,17 +1499,32 @@ function TimelineSessionHeader({
         </Text>
         <HStack spacing={6}>
           <PlatformBadge platform={entry.game.platform} />
-          <Text
-            font={14}
-            lineLimit={1}
-            foregroundStyle={
-              entry.active && entry.paused
-                ? "systemOrange"
-                : "secondaryLabel"
-            }
-          >
-            {meta}
-          </Text>
+          {entry.active && entry.activeTimer ? (
+            <HStack spacing={0}>
+              <Text
+                font={14}
+                lineLimit={1}
+                foregroundStyle={
+                  entry.paused ? "systemOrange" : "secondaryLabel"
+                }
+              >
+                {entry.paused ? "一時停止中" : "プレイ中"}
+                {" ・ "}
+              </Text>
+              <ElapsedText
+                active={entry.activeTimer}
+                font={14}
+                lineLimit={1}
+                foregroundStyle={
+                  entry.paused ? "systemOrange" : "secondaryLabel"
+                }
+              />
+            </HStack>
+          ) : (
+            <Text font={14} lineLimit={1} foregroundStyle="secondaryLabel">
+              {meta}
+            </Text>
+          )}
         </HStack>
       </VStack>
       <Spacer />
@@ -1658,7 +1701,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   // セッション単位タイムライン（投稿なしセッションも記録として表示）。
   // 日付ごとにセクションへ分けて振り返りやすくする。
-  const timeline = buildTimeline(data, ctx.now)
+  const timeline = buildTimeline(data)
   // 背景の交互色は日付グループをまたいでも全体で交互になるよう、
   // 表示順の通し番号で判定する
   const entryIndex = new Map(timeline.map((entry, i) => [entry.key, i]))
@@ -1672,7 +1715,7 @@ function FeedTab({ ctx }: { ctx: Ctx }) {
     } else {
       daySections.push({
         key,
-        title: fmtDayHeading(entry.startedAt, ctx.now),
+        title: fmtDayHeading(entry.startedAt, Date.now()),
         entries: [entry],
       })
     }
@@ -1972,15 +2015,13 @@ function PlayingSheet({
               {game ? <PlatformBadge platform={game.platform} /> : null}
             </VStack>
             {/* 一時停止中はタイマーをグレーにして状態を示す */}
-            <Text
+            <ElapsedText
+              active={active}
               font={20}
               fontWeight="semibold"
-              monospaced
               lineLimit={1}
               foregroundStyle={paused ? "secondaryLabel" : "label"}
-            >
-              {fmtClock(activeElapsedSec(active, ctx.now))}
-            </Text>
+            />
             {/* 再生/一時停止は丸アイコンボタンのみ。
                 当たり判定は44pt四方全体(contentShape+onTapGesture) */}
             <ZStack
@@ -3211,7 +3252,7 @@ function GameDetail({
                 <Text font={14} fontWeight="semibold" foregroundStyle={fg}>
                   {game.clearedAt
                     ? `クリア済み（${fmtDate(game.clearedAt)}）・クリアまで${fmtDuration(
-                        gameClearedTotalSec(data, game, ctx.now)
+                        gameClearedTotalSec(data, game, Date.now())
                       )}`
                     : "クリア済み"}
                 </Text>
@@ -4121,7 +4162,7 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 
 function StatsTab({ ctx }: { ctx: Ctx }) {
   const [period, setPeriod] = useState<Period>("week")
-  const stats = computeStats(ctx.data, period, ctx.now)
+  const stats = computeStats(ctx.data, period, Date.now())
   const maxDaily = Math.max(1, ...stats.daily.map((d) => d.sec))
 
   return (
@@ -4526,7 +4567,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.8</Text>
+            <Text>0.12.9</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
