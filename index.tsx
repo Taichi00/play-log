@@ -1010,13 +1010,14 @@ function CoverImage({
 // 部分一致で色が付くよう、キーワードで判定する。
 function platformTheme(platform: string): { tint: string; fg: string } {
   const p = platform.toLowerCase()
-  // 全機種を色で判別できるよう、本体色・ブランドイメージに沿いつつ
-  // 近い色同士は明度・彩度・色相をずらして割り当てる。
+  // 全機種を色で判別できるよう、本体色・ブランドイメージに沿いつつ、
+  // 同じ系統（Switch系・DS系・PS系・Xbox系・GB系等）は同系色で
+  // 明度・彩度差を付けて割り当てる。
   // 判定は具体的な機種を先に置く（Switch 2→Switch、Wii U→Wii、
   // 3DS→DS、GBA/GBC→GB、SFC→ファミコン、PS5→PS一般、Steam→PC等）。
   // --- Nintendo ---
   if (/switch\s*2/.test(p)) {
-    return { tint: "#1C1C1E", fg: "white" } // Switch 2: 本体の黒基調
+    return { tint: "#7A0C1A", fg: "white" } // Switch 2: 黒基調＋Switchと同系の深いクリムゾン
   }
   if (p.includes("switch")) {
     return { tint: "#E60012", fg: "white" } // Switch: 任天堂レッド
@@ -1025,25 +1026,25 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     return { tint: "#0090C8", fg: "white" } // Wii U: ロゴの水色（PS4の青より明るいシアン寄り）
   }
   if (p.includes("wii")) {
-    return { tint: "#C7C7CC", fg: "black" } // Wii: 本体の白〜シルバー（PS5の白より濃いグレー）
+    return { tint: "#A8D8E8", fg: "black" } // Wii: Wii Uと同系の淡い水色グレー（黒文字）
   }
   if (p.includes("3ds")) {
-    return { tint: "#00838F", fg: "white" } // 3DS: アクアブルー系のティール
+    return { tint: "#006B7A", fg: "white" } // 3DS: DSと同系の濃いティール
   }
   if (p.includes("nintendo ds") || /\bnds\b/.test(p) || /\bds\b/.test(p)) {
-    return { tint: "#7A7A80", fg: "white" } // DS: シルバーグレー（iOSより濃く、PCより明るく）
+    return { tint: "#5FA8A0", fg: "white" } // DS: 3DSと同系の明るいティールグレー
   }
   if (p.includes("gamecube") || p.includes("game cube")) {
     return { tint: "#5B2D90", fg: "white" } // GameCube: 本体のインディゴパープル
   }
   if (p.includes("nintendo 64") || /\bn64\b/.test(p)) {
-    return { tint: "#2F3542", fg: "white" } // Nintendo 64: 本体のダークスレート（Switch 2の黒より青み）
+    return { tint: "#2F3542", fg: "white" } // Nintendo 64: 本体のダークスレート
   }
   if (p.includes("game boy advance") || /\bgba\b/.test(p)) {
-    return { tint: "#5B6ABF", fg: "white" } // GBA: グレイシアブルー系のペリウィンクル
+    return { tint: "#1F7A6D", fg: "white" } // GBA: GB系と同系の濃い青緑
   }
   if (p.includes("game boy color") || /\bgbc\b/.test(p)) {
-    return { tint: "#B03060", fg: "white" } // GBC: ベリー系のローズ
+    return { tint: "#2E9E6B", fg: "white" } // GBC: GB系と同系の中間の緑
   }
   if (p.includes("game boy") || /\bgb\b/.test(p)) {
     return { tint: "#8BAC0F", fg: "black" } // Game Boy: 液晶の黄緑（明るいので黒文字）
@@ -1061,7 +1062,7 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     p.includes("nintendo entertainment") ||
     /\bnes\b/.test(p)
   ) {
-    return { tint: "#7A1F2B", fg: "white" } // ファミコン/NES: 本体の暗い赤（Switchの赤より深く）
+    return { tint: "#9C3B2E", fg: "white" } // ファミコン/NES: 本体の赤茶（Switch 2のクリムゾンより茶寄り）
   }
   if (p.includes("nintendo")) {
     return { tint: "#E60012", fg: "white" } // その他Nintendo系: 任天堂レッド
@@ -1074,7 +1075,7 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     return { tint: "#0070CC", fg: "white" } // PS4: PSブルー
   }
   if (p.includes("playstation 3") || /\bps\s?3\b/.test(p)) {
-    return { tint: "#1F2A44", fg: "white" } // PS3: 黒本体＋XMBの青み（Switch 2の黒と区別）
+    return { tint: "#1F2A44", fg: "white" } // PS3: PS系の青系統で最も暗いネイビー
   }
   if (p.includes("playstation 2") || /\bps\s?2\b/.test(p)) {
     return { tint: "#0A2A6B", fg: "white" } // PS2: ロゴの濃い青
@@ -1083,10 +1084,10 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     return { tint: "#3B2E7A", fg: "white" } // PS Vita: 濃い青紫
   }
   if (p.includes("playstation portable") || /\bpsp\b/.test(p)) {
-    return { tint: "#B8BCC4", fg: "black" } // PSP: 本体のシルバー（iOSより青み、黒文字）
+    return { tint: "#8FB4D9", fg: "black" } // PSP: PS系の青系統の明るい青灰（黒文字）
   }
   if (p.includes("playstation") || /\bpsx?\b/.test(p)) {
-    return { tint: "#A89F91", fg: "black" } // 初代PS等: 本体のウォームグレー
+    return { tint: "#C4CFDE", fg: "black" } // 初代PS等: PS系の青系統の淡い青灰（黒文字）
   }
   // --- Xbox ---
   if (p.includes("xbox series")) {
@@ -1113,7 +1114,7 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     p.includes("genesis") ||
     p.includes("game gear")
   ) {
-    return { tint: "#8C2B2E", fg: "white" } // メガドライブ等: 黒本体＋赤アクセントの暗い赤茶
+    return { tint: "#4A1F24", fg: "white" } // メガドライブ等: 黒本体＋赤アクセントの黒に近い赤茶
   }
   if (p.includes("sega")) {
     return { tint: "#0060A9", fg: "white" } // その他Sega系: セガブルー
@@ -1123,7 +1124,7 @@ function platformTheme(platform: string): { tint: string; fg: string } {
     return { tint: "#C2187A", fg: "white" } // Arcade: ネオンピンク
   }
   if (p.includes("steam")) {
-    return { tint: "#1B2838", fg: "white" } // Steam: 濃紺（PC判定より先、Saturnより暗く）
+    return { tint: "#2E5F8F", fg: "white" } // Steam: 青みを強めたスチールブルー（PC判定より先）
   }
   if (p.includes("android")) {
     return { tint: "#3DDC84", fg: "black" } // Androidグリーン（明るいので黒文字、Xboxと明るさで区別）
@@ -4525,7 +4526,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.7</Text>
+            <Text>0.12.8</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
