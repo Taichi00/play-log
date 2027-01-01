@@ -1238,15 +1238,31 @@ function platformTheme(platform: string): { tint: string; fg: string } {
   return { tint: "#8D6E63", fg: "white" } // その他・未知: ウォームブラウン（他機種と被らない中立色）
 }
 
-function PlatformBadge({ platform }: { platform: string }) {
+// largeはゲーム詳細ヘッダー専用。クリア済み表示（メダル高さ18pt・
+// 文字14pt semibold）と大きさを揃えるため、文字14pt・padding拡大。
+// リスト・グリッド等の通常バッジ（11pt）は変更しない（v0.13.4）。
+function PlatformBadge({
+  platform,
+  large = false,
+}: {
+  platform: string
+  large?: boolean
+}) {
   const theme = platformTheme(platform)
   return (
     <Text
-      font={11}
+      font={large ? 14 : 11}
       fontWeight="semibold"
       foregroundStyle={theme.fg}
       lineLimit={1}
-      padding={{ horizontal: 7, vertical: 3 }}
+      fixedSize={
+        large ? { horizontal: true, vertical: true } : undefined
+      }
+      padding={
+        large
+          ? { horizontal: 10, vertical: 3 }
+          : { horizontal: 7, vertical: 3 }
+      }
       glassEffect={{
         glass: UIGlass.regular().tint(theme.tint),
         shape: { type: "rect", cornerRadius: 999 },
@@ -3524,29 +3540,40 @@ function GameDetail({
           >
             {game.title}
           </Text>
+          {/* 詳細ヘッダー圧縮（v0.13.4）: 機種バッジとクリア済みを
+              同じ行に統合（バッジはクリア済みに合わせた大きめ表示、
+              クリア済みの大きさは現行維持）。ジャンルは最大2つ・1行、
+              メーカーは先頭1社・1行に絞る。 */}
           <VStack spacing={6}>
-            <PlatformBadge platform={game.platform} />
+            <HStack spacing={8}>
+              <PlatformBadge platform={game.platform} large />
+              {isCleared(game) ? (
+                <HStack spacing={5}>
+                  <MedalImage height={18} />
+                  <Text
+                    font={14}
+                    fontWeight="semibold"
+                    foregroundStyle={fg}
+                    multilineTextAlignment="center"
+                  >
+                    {game.clearedAt
+                      ? `クリア済み（${fmtDate(game.clearedAt)}）・クリアまで${fmtDuration(
+                          gameClearedTotalSec(data, game, Date.now())
+                        )}`
+                      : "クリア済み"}
+                  </Text>
+                </HStack>
+              ) : null}
+            </HStack>
             {game.genres && game.genres.length > 0 ? (
-              <Text font={13} foregroundStyle={fg2} lineLimit={2}>
-                {game.genres.map(genreLabel).join("・")}
+              <Text font={13} foregroundStyle={fg2} lineLimit={1}>
+                {game.genres.slice(0, 2).map(genreLabel).join("・")}
               </Text>
             ) : null}
             {game.companies && game.companies.length > 0 ? (
               <Text font={13} foregroundStyle={fg2} lineLimit={1}>
-                {game.companies.join("・")}
+                {game.companies[0]}
               </Text>
-            ) : null}
-            {isCleared(game) ? (
-              <HStack spacing={5}>
-                <MedalImage height={18} />
-                <Text font={14} fontWeight="semibold" foregroundStyle={fg}>
-                  {game.clearedAt
-                    ? `クリア済み（${fmtDate(game.clearedAt)}）・クリアまで${fmtDuration(
-                        gameClearedTotalSec(data, game, Date.now())
-                      )}`
-                    : "クリア済み"}
-                </Text>
-              </HStack>
             ) : null}
           </VStack>
           <HStack spacing={24}>
@@ -5239,7 +5266,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.3</Text>
+            <Text>0.13.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
