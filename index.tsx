@@ -8,7 +8,7 @@
 // データは Documents/PlayLog/ に保存。認証情報はKeychainのみ。
 
 import {
-  AreaChart,
+  AreaPlot,
   BarGanttChart,
   Button,
   Chart,
@@ -18,7 +18,7 @@ import {
   Image,
   LabeledContent,
   LazyVGrid,
-  LineChart,
+  LinePlot,
   List,
   Menu,
   Navigation,
@@ -5660,6 +5660,54 @@ function gameColor(game: Game): string {
 // 再試行して重くならないよう、キー単位で一度だけ試す）。
 const coverColorAttempted = new Set<string>()
 
+// 積みゲー推移の単調三次補間（Fritsch–Carlson）。バケットの
+// インデックス x=0..n-1 に対する本数を返し、行き過ぎ（overshoot）
+// なく滑らかにつなぐ。LinePlot/AreaPlotのfnから呼ばれるので、
+// 傾きは事前に計算して閉じ込め、fn本体は軽く保つ。
+function monotoneInterpolator(values: number[]): (x: number) => number {
+  const n = values.length
+  if (n === 0) return () => 0
+  if (n === 1) return () => values[0]
+  const slopes: number[] = []
+  for (let i = 0; i < n - 1; i++) slopes.push(values[i + 1] - values[i])
+  const tangents: number[] = [slopes[0]]
+  for (let i = 1; i < n - 1; i++) {
+    tangents.push(
+      slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2
+    )
+  }
+  tangents.push(slopes[n - 2])
+  for (let i = 0; i < n - 1; i++) {
+    if (slopes[i] === 0) {
+      tangents[i] = 0
+      tangents[i + 1] = 0
+    } else {
+      const a = tangents[i] / slopes[i]
+      const b = tangents[i + 1] / slopes[i]
+      const s = a * a + b * b
+      if (s > 9) {
+        const t = 3 / Math.sqrt(s)
+        tangents[i] = t * a * slopes[i]
+        tangents[i + 1] = t * b * slopes[i]
+      }
+    }
+  }
+  return (x: number) => {
+    if (!Number.isFinite(x)) return 0
+    const clamped = Math.min(n - 1, Math.max(0, x))
+    const i = Math.min(n - 2, Math.floor(clamped))
+    const t = clamped - i
+    const t2 = t * t
+    const t3 = t2 * t
+    const y =
+      (2 * t3 - 3 * t2 + 1) * values[i] +
+      (t3 - 2 * t2 + t) * tangents[i] +
+      (-2 * t3 + 3 * t2) * values[i + 1] +
+      (t3 - t2) * tangents[i + 1]
+    return Math.max(0, y)
+  }
+}
+
 function StatsTab({ ctx }: { ctx: Ctx }) {
   const [period, setPeriod] = useState<Period>("week")
   // ランキング行タップでグラフをそのゲームだけに絞る（v0.14.0）。
@@ -5823,16 +5871,28 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
   const chartHasData = stats.daily.some((d) =>
     selectedGame ? (d.byGame[selectedGame.id] || 0) > 0 : d.sec > 0
   )
-  // 積みゲー推移のプロット点。v0.15.5で日付軸（label: Date＋
-  // chartXScaleのDateドメイン＋軸ラベルformat）にしたが、統計
-  // タブを開くとアプリが落ちるようになったため、v0.15.7で
-  // 実機で動いていたカテゴリ軸（文字列ラベル）に戻した。
-  // カテゴリ軸では左右に半バケット分の余白が残り、線は端まで
-  // 届かないが、安定性を優先する。
-  const backlogPoints = stats.backlogTrend.map((d) => ({
-    label: d.label,
-    count: d.count,
-  }))
+  // 積みゲー推移。v0.15.5の日付軸（label: Date＋Dateドメイン＋
+  // 軸ラベルformat）は統計タブでクラッシュし、v0.15.7のカテゴリ軸
+  // では左右に半バケット余白が残って線が端に届かなかった。
+  // v0.15.9では数値軸にする: バケットのインデックス0..n-1を
+  // Xドメインに固定し、公式ドキュメントにある数値ドメインの
+  // LinePlot/AreaPlot（iOS 18+）で描く。Date・グラデーション
+  // 配列は使わない。X軸ラベルは数値→日付文字列の対応付けが
+  // 軸設定ではできないため、軸を隠して自前のラベル行を下に置く。
+  const backlogValues = stats.backlogTrend.map((d) => d.count)
+  const backlogFn = monotoneInterpolator(backlogValues)
+  const backlogLastIndex = Math.max(1, backlogValues.length - 1)
+  // ラベル間引き: 週7点は全部、年12点は2つおき、月30点は
+  // 6つおき＋最終点。最初と最後は必ず表示する。
+  const backlogLabelStep =
+    backlogValues.length <= 7 ? 1 : backlogValues.length <= 12 ? 2 : 6
+  const backlogLabels = stats.backlogTrend
+    .map((d, i) => ({ label: d.label, index: i }))
+    .filter(
+      ({ index }) =>
+        index % backlogLabelStep === 0 ||
+        index === backlogValues.length - 1
+    )
 
   const periodBar = (
     <VStack
@@ -5944,7 +6004,7 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               クリア率推移はv0.15.5でオミット）。未クリア・
               休眠してない・対象外でないゲームの数。登録で増え、
               クリアと休眠開始で減り、休眠解除で戻る。推移は
-              半透明で塗りつぶした曲線（AreaChart＋LineChartの
+              半透明で塗りつぶした曲線（AreaPlot＋LinePlotの
               重ね描き）で期間切替に追従し、月・年は未来分も
               含めて全体を表示する（未来は現在値のまま横ばい）。
               本数は期間に追従しない現在値。 */}
@@ -5971,40 +6031,55 @@ function StatsTab({ ctx }: { ctx: Ctx }) {
               <Chart
                 frame={{ height: 140 }}
                 chartLegend="hidden"
+                chartXAxis="hidden"
+                chartXScale={{
+                  domain: { from: 0, to: backlogLastIndex },
+                  type: "linear",
+                }}
                 chartYScale={{
                   domain: {
                     from: 0,
-                    to: Math.max(
-                      1,
-                      ...stats.backlogTrend.map((d) => d.count)
-                    ),
+                    to: Math.max(1, ...backlogValues),
                   },
                   type: "linear",
                 }}
               >
-                <AreaChart
-                  marks={backlogPoints.map((d) => ({
-                    label: d.label,
-                    value: d.count,
-                    // グラデーション配列はv0.15.7で単色の
-                    // 半透明に変更（クラッシュ要因の切り分け）。
-                    foregroundStyle: "rgba(108,92,231,0.22)",
-                    interpolationMethod: "monotone",
-                  }))}
+                <AreaPlot
+                  x="index"
+                  yStart="zero"
+                  yEnd="count"
+                  domain={[0, backlogLastIndex]}
+                  fn={(x: number) => ({
+                    yStart: 0,
+                    yEnd: backlogFn(x),
+                  })}
+                  foregroundStyle="rgba(108,92,231,0.22)"
                 />
-                <LineChart
-                  marks={backlogPoints.map((d) => ({
-                    label: d.label,
-                    value: d.count,
-                    foregroundStyle: ACCENT,
-                    lineStyle: { lineWidth: 2.5 },
-                    interpolationMethod: "monotone",
-                    ...(stats.backlogTrend.length <= 12
-                      ? { symbol: "circle", symbolSize: 30 }
-                      : {}),
-                  }))}
+                <LinePlot
+                  x="index"
+                  y="count"
+                  domain={[0, backlogLastIndex]}
+                  fn={backlogFn}
+                  foregroundStyle={ACCENT}
+                  lineStyle={{ lineWidth: 2.5 }}
                 />
               </Chart>
+              {/* X軸ラベル行（インデックス→日付ラベル）。
+                  右側はY軸ラベルの幅ぶん空けてプロット端に寄せる。 */}
+              <HStack
+                spacing={0}
+                frame={{ maxWidth: "infinity" }}
+                padding={{ trailing: 28 }}
+              >
+                {backlogLabels.map(({ label, index }, i) => (
+                  <Group key={index}>
+                    {i > 0 ? <Spacer /> : null}
+                    <Text font={11} foregroundStyle="secondaryLabel">
+                      {label}
+                    </Text>
+                  </Group>
+                ))}
+              </HStack>
             </VStack>
           ) : null}
         </Section>
@@ -6384,7 +6459,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.15.8</Text>
+            <Text>0.15.9</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
