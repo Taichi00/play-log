@@ -18,7 +18,6 @@ import {
   LabeledContent,
   LazyVGrid,
   List,
-  MagnifyGesture,
   Menu,
   Navigation,
   NamespaceReader,
@@ -2500,13 +2499,6 @@ function gameViewModeOf(data: PlayLogData): "list" | "grid" {
   return data.settings?.gameViewMode ?? "list"
 }
 
-// Grid zoom levels (pinch in/out, Photos-app style): 2 / 3 / 4
-// columns, defaulting to the original 3.
-function gameGridColumnsOf(data: PlayLogData): number {
-  const n = data.settings?.gameGridColumns
-  return n === 2 || n === 4 ? n : 3
-}
-
 // Both go through updateSettings (latest data) instead of spreading
 // ctx.data: in a pushed page ctx.data is the snapshot from when the
 // page was created, so toggling from it wrote the same value back and
@@ -2690,203 +2682,21 @@ function GameGrid({
   push: (page: string) => void
 }) {
   const data = ctx.dataObs.value
-  const savedColumns = gameGridColumnsOf(data)
-  // Pinch zoom (Photos-app style, 3 levels: 2 / 3 / 4 columns).
-  // During the pinch the whole grid scales continuously with the
-  // fingers (scaleEffect anchored at the pinch start point).
-  // Crossing a threshold switches the column count through a short
-  // fade: the grid fades down, the reflow happens instantly while
-  // faded (no layout interpolation, which was heavy), then it
-  // fades back in. The scale is divided by the cell-width ratio of
-  // the reflow, so the on-screen cell size stays continuous across
-  // the switch instead of jumping (no double magnification). On
-  // release the scale eases back to 1 and the level is committed to
-  // settings so it persists (and rides along in backups).
-  // simultaneousGesture keeps scrolling, cell taps and long-press
-  // menus working: a two-finger pinch is recognized alongside them.
-  // Scale/anchor live in observables read inside JSX: updating them
-  // re-renders only the grid element, not this component, so the
-  // gesture is not recreated (and magnification does not restart)
-  // on every pinch update.
-  const [previewColumns, setPreviewColumns] = useState<number | null>(null)
-  const pinchScale = useObservable(1)
-  const pinchAnchor = useObservable<any>(null)
-  // Grid opacity for the fade-through column switch. Observable
-  // read in JSX like pinchScale, so fading does not re-render this
-  // component or recreate the gesture.
-  const gridOpacity = useObservable(1)
-  // Pending fade switch: while non-null, a fade-out is in flight
-  // and the reflow lands when the timer fires. Column/scale are
-  // derived from the latest magnification at that moment, so
-  // reversing the pinch mid-fade still lands on the right level.
-  const fadeTimer = useRef<any>(null)
-  useEffect(
-    () => () => {
-      if (fadeTimer.current != null) clearTimeout(fadeTimer.current)
-    },
-    []
-  )
-  const pinchStart = useRef<number | null>(null)
-  // Preview column count mirrored in a ref: the gesture closure may
-  // outlive the render that created it, so it cannot trust the
-  // `columns` value it captured.
-  const pinchColumns = useRef<number | null>(null)
-  // If the bridge re-attaches the gesture when the preview re-renders
-  // (column switch), magnification can restart from 1 mid-pinch.
-  // Detect that jump and fold it into a factor so the effective
-  // magnification stays continuous instead of snapping back. A
-  // genuine per-event change is far smaller than 10%, so the jump
-  // threshold can be tight.
-  const pinchFactor = useRef(1)
-  const pinchLastRaw = useRef<number | null>(null)
-  const pinchLastEffective = useRef<number | null>(null)
-  const columns = previewColumns ?? savedColumns
-  // Cell width from the screen width: outer margins stay 16pt on
-  // both sides and column spacing stays 8pt at every zoom level.
+  // Fixed 3-column grid. Cell width from the screen width: outer
+  // margins stay 16pt on both sides and column spacing stays 8pt.
+  const columns = 3
   const screenWidth =
     typeof Device !== "undefined" && Device?.screen?.width
       ? Device.screen.width
       : 402
-  const cellWidthFor = (cols: number) =>
-    Math.floor((screenWidth - 16 * 2 - 8 * (cols - 1)) / cols)
-  const columnsForMagnification = (magnification: number) => {
-    const start = pinchStart.current ?? savedColumns
-    // Pinch out (magnification > 1) zooms in: fewer, larger cells.
-    // Pinch in zooms out: more, smaller cells. Two thresholds per
-    // direction so one long pinch can move both levels.
-    const delta =
-      magnification >= 1.7
-        ? -2
-        : magnification >= 1.25
-          ? -1
-          : magnification <= 0.58
-            ? 2
-            : magnification <= 0.8
-              ? 1
-              : 0
-    return Math.min(4, Math.max(2, start + delta))
-  }
-  // Residual scale to apply on top of the `cols` layout so cells
-  // track the fingers: at the switch threshold the layout cell size
-  // jumps by the width ratio, and dividing it out keeps the visual
-  // size continuous. Clamped so pinching past the outermost level
-  // rubber-bands a little instead of scaling without bound.
-  const residualScale = (magnification: number, cols: number) => {
-    const start = pinchStart.current ?? savedColumns
-    const ratio = cellWidthFor(cols) / cellWidthFor(start)
-    return Math.min(1.3, Math.max(0.75, magnification / ratio))
-  }
-  const pinchGesture = MagnifyGesture(0.02)
-    .onChanged((v: any) => {
-      if (pinchStart.current == null) {
-        pinchStart.current = savedColumns
-        pinchColumns.current = savedColumns
-        // Anchor the scale at where the pinch started (unit point
-        // within the grid) so the content under the fingers stays
-        // put, like the Photos app. Kept for the whole pinch, and
-        // through the snap-back on release.
-        const a = v.startAnchor
-        if (a && isFinite(a.x) && isFinite(a.y)) {
-          pinchAnchor.setValue({
-            x: Math.min(1, Math.max(0, a.x)),
-            y: Math.min(1, Math.max(0, a.y)),
-          })
-        }
-      }
-      const raw = v.magnification
-      const lastRaw = pinchLastRaw.current
-      if (lastRaw != null && raw > 0) {
-        const ratio = raw / lastRaw
-        if (ratio < 0.9 || ratio > 1.11) {
-          pinchFactor.current *= lastRaw / raw
-        }
-      }
-      pinchLastRaw.current = raw
-      const effective = raw * pinchFactor.current
-      pinchLastEffective.current = effective
-      const next = columnsForMagnification(effective)
-      if (fadeTimer.current != null) {
-        // Fade switch in flight: freeze the scale for the ~0.12s
-        // fade-out; the reflow below picks up the latest
-        // magnification when it lands.
-        return
-      }
-      if (next !== pinchColumns.current) {
-        // Fade-through switch instead of animating the reflow
-        // (interpolating every cell position was heavy): fade the
-        // grid down, swap columns + scale compensation instantly
-        // while faded, then fade back in. pinchColumns updates at
-        // reflow time, not now, so the frozen scale above stays
-        // consistent with the still-visible layout.
-        withAnimation(Animation.easeOut(0.12), () => {
-          gridOpacity.setValue(0.15)
-        })
-        fadeTimer.current = setTimeout(() => {
-          fadeTimer.current = null
-          const cols = columnsForMagnification(
-            pinchLastEffective.current ?? effective
-          )
-          pinchColumns.current = cols
-          setPreviewColumns(cols)
-          pinchScale.setValue(
-            residualScale(pinchLastEffective.current ?? effective, cols)
-          )
-          withAnimation(Animation.easeIn(0.22), () => {
-            gridOpacity.setValue(1)
-          })
-        }, 120)
-      } else {
-        const scale = residualScale(effective, next)
-        if (Math.abs(scale - pinchScale.value) > 0.001) {
-          // Direct finger tracking, no animation lag.
-          pinchScale.setValue(scale)
-        }
-      }
-    })
-    .onEnded((v: any) => {
-      const start = pinchStart.current ?? savedColumns
-      const next = columnsForMagnification(
-        pinchLastEffective.current ?? v.magnification
-      )
-      pinchStart.current = null
-      pinchColumns.current = null
-      pinchFactor.current = 1
-      pinchLastRaw.current = null
-      pinchLastEffective.current = null
-      // Released mid-fade: cancel the pending reflow; the commit
-      // below applies the final column count directly.
-      if (fadeTimer.current != null) {
-        clearTimeout(fadeTimer.current)
-        fadeTimer.current = null
-      }
-      // Snap to the nearest level: scale eases back to 1 around
-      // the same anchor while the committed column count takes over
-      // from the preview. If a fade was interrupted the columns may
-      // still change here; the opacity ease-in covers that swap.
-      if (next !== start) {
-        ctx.updateSettings({ gameGridColumns: next })
-      }
-      setPreviewColumns(null)
-      withAnimation(Animation.smooth({ duration: 0.25 }), () => {
-        pinchScale.setValue(1)
-        gridOpacity.setValue(1)
-      })
-    })
-  const cellWidth = cellWidthFor(columns)
+  const cellWidth = Math.floor((screenWidth - 16 * 2 - 8 * (columns - 1)) / columns)
   const coverHeight = Math.round((cellWidth * 157) / 118)
-  const titleFont = columns === 2 ? 15 : columns === 4 ? 12 : 13
-  const titleHeight = columns === 2 ? 40 : columns === 4 ? 30 : 34
-  const medalSize = columns === 2 ? 36 : columns === 4 ? 22 : 28
+  const titleFont = 13
+  const titleHeight = 34
+  const medalSize = 28
   return (
     <LazyVGrid
       spacing={14}
-      simultaneousGesture={pinchGesture}
-      opacity={gridOpacity.value}
-      scaleEffect={{
-        x: pinchScale.value,
-        y: pinchScale.value,
-        anchor: pinchAnchor.value ?? "center",
-      }}
       columns={Array.from({ length: columns }, (_, i) => ({
         size: { type: "flexible" },
         spacing: i < columns - 1 ? 8 : undefined,
@@ -5471,7 +5281,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.9</Text>
+            <Text>0.13.10</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
