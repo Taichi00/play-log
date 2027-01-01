@@ -1063,8 +1063,11 @@ function PlatformBadge({ platform }: { platform: string }) {
 // 配置はZStackのalignmentに頼らず、中央配置のカバーからoffsetで
 // 右下へ寄せる（内側ZStack＋frame方式は、ZStack自体がバッジサイズの
 // ままframe中央に置かれてしまい、バッジがカバー中央に出たため）。
+// glassEffectの実描画はframeより広がるらしく、計算上のインセット
+// （グリッド6pt/リスト3pt）でもカバーからはみ出したため、バッジを
+// 一回り小さくし、インセットにも余裕を持たせてある（v0.12.3）。
 function TrophyBadge({
-  size = 20,
+  size = 18,
   offset,
 }: {
   size?: number
@@ -1437,7 +1440,7 @@ function TimelineClearRow({
             height={LIST_COVER.height}
             cornerRadius={LIST_COVER.cornerRadius}
           />
-          <TrophyBadge offset={{ x: 9, y: 16 }} />
+          <TrophyBadge offset={{ x: 7, y: 14 }} />
         </ZStack>
         <VStack alignment="leading" spacing={4}>
           <Text font={17} fontWeight="semibold" lineLimit={1}>
@@ -2217,7 +2220,7 @@ function GameRow({
             cornerRadius={LIST_COVER.cornerRadius}
           />
           {isCleared(game) ? (
-            <TrophyBadge offset={{ x: 9, y: 16 }} />
+            <TrophyBadge offset={{ x: 7, y: 14 }} />
           ) : null}
         </ZStack>
         <VStack alignment="leading" spacing={4}>
@@ -2287,9 +2290,9 @@ function GameGrid({
             >
               <CoverImage game={game} width={118} height={157} cornerRadius={10} />
               {isCleared(game) ? (
-                // 中央配置からoffsetで右下へ。カバー118x157、バッジ24、
-                // 右下インセット6: ((118-24)/2-6, (157-24)/2-6) = (41, 60)
-                <TrophyBadge size={24} offset={{ x: 41, y: 60 }} />
+                // 中央配置からoffsetで右下へ。カバー118x157、バッジ22、
+                // 右下インセット10: ((118-22)/2-10, (157-22)/2-10) = (38, 57)
+                <TrophyBadge size={22} offset={{ x: 38, y: 57 }} />
               ) : null}
               {data.active && data.active.gameId === game.id ? (
                 <Text
@@ -2299,7 +2302,7 @@ function GameGrid({
                   padding={{ horizontal: 6, vertical: 2 }}
                   background="systemGreen"
                   clipShape="capsule"
-                  offset={{ x: 29, y: -65 }}
+                  offset={{ x: 27, y: -63 }}
                 >
                   プレイ中
                 </Text>
@@ -4422,7 +4425,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.2</Text>
+            <Text>0.12.3</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
