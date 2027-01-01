@@ -3212,7 +3212,7 @@ function GameDetail({
   const [editingSession, setEditingSession] = useState<Session | null>(null)
   const [showManual, setShowManual] = useState(false)
   const [editingPost, setEditingPost] = useState<Post | null>(null)
-  const [showCoverPicker, setShowCoverPicker] = useState(false)
+  const [showEdit, setShowEdit] = useState(false)
   const [showClear, setShowClear] = useState(false)
   const [showAdjust, setShowAdjust] = useState(false)
   const coverFile = game ? coverPath(game) : undefined
@@ -3327,12 +3327,14 @@ function GameDetail({
       toolbar={
         <Toolbar>
           <ToolbarItem placement="topBarTrailing">
+            <Button
+              title=""
+              systemImage="pencil"
+              action={() => setShowEdit(true)}
+            />
+          </ToolbarItem>
+          <ToolbarItem placement="topBarTrailing">
             <Menu title="" systemImage="ellipsis">
-              <Button
-                title="カバー画像を変更"
-                systemImage="photo"
-                action={() => setShowCoverPicker(true)}
-              />
               <Button
                 title={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
                 systemImage="trophy"
@@ -3365,7 +3367,7 @@ function GameDetail({
                 />
               ) : null}
               <Button
-                title="プレイ時間を調整"
+                title="プレイ時間を上書き"
                 systemImage="slider.horizontal.3"
                 action={() => setShowAdjust(true)}
               />
@@ -3378,7 +3380,7 @@ function GameDetail({
           showManual ||
           editingSession !== null ||
           editingPost !== null ||
-          showCoverPicker ||
+          showEdit ||
           showClear ||
           showAdjust,
         onChanged: (presented: boolean) => {
@@ -3386,7 +3388,7 @@ function GameDetail({
             setShowManual(false)
             setEditingSession(null)
             setEditingPost(null)
-            setShowCoverPicker(false)
+            setShowEdit(false)
             setShowClear(false)
             setShowAdjust(false)
           }
@@ -3405,7 +3407,7 @@ function GameDetail({
                   if (clearedAt != null) {
                     return { ...g, cleared: true, clearedAt }
                   }
-                  // 日時不明: 日時だけ外してクリア済みフラグは残す
+                  // 日時なし: 日時だけ外してクリア済みフラグは残す
                   const { clearedAt: _dropped, ...rest } = g
                   return { ...rest, cleared: true }
                 }),
@@ -3436,12 +3438,12 @@ function GameDetail({
             }}
             onClose={() => setShowAdjust(false)}
           />
-        ) : showCoverPicker ? (
-          <CoverPickerSheet
+        ) : showEdit ? (
+          <EditGameSheet
             key={game.id}
             ctx={ctx}
             game={game}
-            onClose={() => setShowCoverPicker(false)}
+            onClose={() => setShowEdit(false)}
           />
         ) : editingPost ? (
           <EditPostSheet
@@ -3513,11 +3515,17 @@ function GameDetail({
             shadow
             whiteOutline
           />
+          <Spacer frame={{ height: 12 }} />
           <Text font={22} fontWeight="bold" foregroundStyle={fg}>
             {game.title}
           </Text>
           <VStack spacing={6}>
             <PlatformBadge platform={game.platform} />
+            {game.genres && game.genres.length > 0 ? (
+              <Text font={13} foregroundStyle={fg2} lineLimit={2}>
+                {game.genres.map(genreLabel).join("・")}
+              </Text>
+            ) : null}
             {game.companies && game.companies.length > 0 ? (
               <Text font={13} foregroundStyle={fg2} lineLimit={1}>
                 {game.companies.join("・")}
@@ -3650,8 +3658,16 @@ function GameDetail({
             <Text foregroundStyle={fg2}>セッション履歴</Text>
             <Spacer />
             <ZStack
-              frame={{ width: 36, height: 36 }}
-              contentShape={{ type: "rect", cornerRadius: 8 }}
+              frame={{ width: 48, height: 32 }}
+              background={
+                theme
+                  ? theme.dark
+                    ? "rgba(255,255,255,0.18)"
+                    : "rgba(0,0,0,0.08)"
+                  : "rgba(120,120,128,0.16)"
+              }
+              clipShape={{ type: "rect", cornerRadius: 999 }}
+              contentShape={{ type: "rect", cornerRadius: 999 }}
               onTapGesture={() => setShowManual(true)}
             >
               <Image systemName="square.and.pencil" foregroundStyle={fg ?? fg2} />
@@ -3717,7 +3733,7 @@ function GameDetail({
                     <Button
                       title={
                         session.source === "adjustment"
-                          ? "調整を取り消す"
+                          ? "上書きを取り消す"
                           : "削除"
                       }
                       systemImage="trash"
@@ -3854,7 +3870,294 @@ function GameDetail({
   )
 }
 
-// ---------- cover picker (game detail toolbar menu) ----------
+// ---------- edit game (detail toolbar pencil) ----------
+
+// ゲーム情報の編集画面。タイトル・プラットフォームの局所変更、
+// IGDB再検索による情報の差し替え、カバー画像の変更をここに集約する。
+// 保存で反映、キャンセルで破棄。ただしカバー候補の適用だけは
+// 既存のCoverPickerSheetが即時反映する（候補を選んだ時点で確定）。
+function EditGameSheet({
+  ctx,
+  game,
+  onClose,
+}: {
+  ctx: Ctx
+  game: Game
+  onClose: () => void
+}) {
+  const [title, setTitle] = useState(game.title)
+  const [platform, setPlatform] = useState(game.platform)
+  const [customPlatform, setCustomPlatform] = useState("")
+  const [term, setTerm] = useState("")
+  const [searching, setSearching] = useState(false)
+  const [results, setResults] = useState<IgdbCandidate[]>([])
+  const [selected, setSelected] = useState<IgdbCandidate | null>(null)
+  const [message, setMessage] = useState(
+    hasCredentials()
+      ? ""
+      : "IGDB検索には設定画面でClient IDとClient Secretの入力が必要です。"
+  )
+  const [showCoverPicker, setShowCoverPicker] = useState(false)
+  const [saving, setSaving] = useState(false)
+  // 編集開始時点のカバー。編集中にカバー候補を適用した場合は
+  // coverUrlが変わるので、保存時のIGDB差し替えで上書きしない。
+  const initialCoverUrl = useRef(game.coverUrl)
+
+  const platformOptions = Array.from(
+    new Set([
+      game.platform,
+      ...(selected ? selected.platforms : []),
+      ...PLATFORM_PRESETS,
+    ])
+  )
+  const chosenPlatform =
+    platform === "その他" && customPlatform.trim()
+      ? customPlatform.trim()
+      : platform
+
+  async function runSearch() {
+    if (!term.trim() || searching) return
+    setSearching(true)
+    setMessage("")
+    try {
+      const found = await searchGames(term)
+      setResults(found)
+      if (!found.length) {
+        setMessage("見つかりませんでした。")
+      }
+    } catch (e) {
+      setMessage(String(e instanceof Error ? e.message : e))
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  async function save() {
+    if (saving || !title.trim()) return
+    const nextTitle = title.trim()
+    const duplicate = ctx.data.games.some(
+      (g) =>
+        g.id !== game.id &&
+        g.platform === chosenPlatform &&
+        ((selected && g.igdbId === selected.igdbId) ||
+          g.title.toLowerCase() === nextTitle.toLowerCase())
+    )
+    if (duplicate) {
+      const ok = await Dialog.confirm({
+        title: "すでに登録されています",
+        message: `「${nextTitle}」(${chosenPlatform}) は登録済みです。それでも変更しますか？`,
+        cancelLabel: "キャンセル",
+        confirmLabel: "変更する",
+      }).catch(() => false)
+      if (!ok) return
+    }
+    setSaving(true)
+    try {
+      let next: Game = { ...game, title: nextTitle, platform: chosenPlatform }
+      if (selected) {
+        next = {
+          ...next,
+          igdbId: selected.igdbId,
+          originalTitle: selected.originalTitle,
+          genres: selected.genres,
+          companies: selected.companies,
+          timeToBeat: selected.timeToBeat,
+        }
+        // 別ゲームへ差し替えた場合だけカバーも差し替える。
+        // 同じゲームの再選択や、編集中に候補適用済みの場合は
+        // 現在のカバーを維持する。
+        if (
+          selected.igdbId !== game.igdbId &&
+          game.coverUrl === initialCoverUrl.current
+        ) {
+          next.coverUrl = selected.coverUrl
+          next.coverFile = await downloadCover(selected.coverUrl, game.id)
+          coverColorCache.clear()
+        }
+      }
+      ctx.update({
+        ...ctx.data,
+        games: ctx.data.games.map((g) => (g.id === game.id ? next : g)),
+      })
+      onClose()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <NavigationStack preferredColorScheme={appearancePref()}>
+      <Form
+        navigationTitle="ゲーム情報を編集"
+        navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
+        toolbar={{
+          cancellationAction: <Button title="キャンセル" action={onClose} />,
+          confirmationAction: (
+            <Button
+              title={saving ? "保存中…" : "保存"}
+              disabled={saving || !title.trim()}
+              action={() => void save()}
+            />
+          ),
+        }}
+        sheet={{
+          isPresented: showCoverPicker,
+          onChanged: (presented: boolean) => {
+            if (!presented) setShowCoverPicker(false)
+          },
+          content: (
+            <CoverPickerSheet
+              key={selected ? selected.igdbId : game.id}
+              ctx={ctx}
+              game={
+                selected ? { ...game, igdbId: selected.igdbId } : game
+              }
+              onClose={() => setShowCoverPicker(false)}
+            />
+          ),
+        }}
+      >
+        <Section header={<Text>タイトル情報</Text>}>
+          <TextField
+            title="タイトル"
+            value={title}
+            onChanged={setTitle}
+            prompt="ゲーム名"
+          />
+          <Picker
+            value={platform}
+            onChanged={(v: any) => setPlatform(String(v))}
+            label={<Text>機種</Text>}
+          >
+            {platformOptions.map((p) => (
+              <Text key={p} tag={p}>
+                {p}
+              </Text>
+            ))}
+          </Picker>
+          {platform === "その他" ? (
+            <TextField
+              title="機種名"
+              value={customPlatform}
+              onChanged={setCustomPlatform}
+              prompt="例: Nintendo 3DS"
+            />
+          ) : null}
+        </Section>
+
+        <Section
+          header={<Text>IGDBから再検索</Text>}
+          footer={
+            <Text>
+              候補を選んで保存すると、タイトル・カバー・ジャンル・メーカー・推定クリア時間がそのゲームの情報に差し替わります。プレイ記録と投稿はそのまま残ります。
+            </Text>
+          }
+        >
+          <HStack spacing={8}>
+            <TextField
+              title=""
+              value={term}
+              onChanged={setTerm}
+              prompt="ゲーム名"
+              submitLabel="search"
+              onSubmit={() => void runSearch()}
+            />
+            <Button
+              title={searching ? "検索中…" : "検索"}
+              disabled={searching || !term.trim()}
+              action={() => void runSearch()}
+            />
+          </HStack>
+          {message ? (
+            <Text font={13} foregroundStyle="secondaryLabel">
+              {message}
+            </Text>
+          ) : null}
+          {results.map((c) => (
+            <Button
+              key={c.igdbId}
+              action={() => {
+                setSelected(c)
+                setTitle(c.title)
+                if (c.platforms.length && !c.platforms.includes(platform)) {
+                  setPlatform(c.platforms[0])
+                }
+              }}
+            >
+              <HStack spacing={12}>
+                <ZStack>
+                  {c.coverUrl ? (
+                    <Image
+                      imageUrl={c.coverUrl}
+                      resizable
+                      scaleToFill
+                      frame={{ width: 40, height: 53 }}
+                      clipShape={{ type: "rect", cornerRadius: 6 }}
+                    />
+                  ) : (
+                    <RoundedRectangle
+                      fill="systemGray5"
+                      frame={{ width: 40, height: 53 }}
+                      cornerRadius={6}
+                    />
+                  )}
+                  <RoundedRectangle
+                    key={effectiveScheme}
+                    fill="clear"
+                    stroke={{
+                      shapeStyle: coverOutlineColor(),
+                      strokeStyle: { lineWidth: 1 },
+                    }}
+                    frame={{ width: 40, height: 53 }}
+                    cornerRadius={6}
+                  />
+                </ZStack>
+                <VStack alignment="leading" spacing={3}>
+                  <Text fontWeight="semibold" lineLimit={2}>
+                    {c.title}
+                  </Text>
+                  <Text font={12} foregroundStyle="secondaryLabel" lineLimit={1}>
+                    {[c.releaseYear, c.platforms.slice(0, 3).join(" / ")]
+                      .filter(Boolean)
+                      .join(" ・ ")}
+                  </Text>
+                </VStack>
+                <Spacer />
+                {selected && selected.igdbId === c.igdbId ? (
+                  <Image
+                    systemName="checkmark.circle.fill"
+                    foregroundStyle={ACCENT}
+                  />
+                ) : null}
+              </HStack>
+            </Button>
+          ))}
+        </Section>
+
+        <Section header={<Text>カバー画像</Text>}>
+          <HStack spacing={12}>
+            <CoverImage
+              key={game.coverUrl || "no-cover"}
+              game={game}
+              width={LIST_COVER.width}
+              height={LIST_COVER.height}
+              cornerRadius={LIST_COVER.cornerRadius}
+            />
+            <Button
+              title="カバー画像を変更"
+              systemImage="photo"
+              action={() => setShowCoverPicker(true)}
+            />
+          </HStack>
+        </Section>
+      </Form>
+    </NavigationStack>
+  )
+}
+
+// ---------- cover picker (from edit game sheet) ----------
 
 function CoverPickerSheet({
   ctx,
@@ -3950,6 +4253,8 @@ function CoverPickerSheet({
       <ScrollView
         navigationTitle="カバー画像を変更"
         navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: <Button title="閉じる" action={onClose} />,
         }}
@@ -4071,11 +4376,12 @@ function CoverPickerSheet({
   )
 }
 
-// クリア記録シート（詳細メニューからだけ開く）。日時はデフォルト今、
-// 過去日時に変更して後付け登録もできる。未来日時は保存不可。
-// 「日時不明」をオンにすると日時なしでクリア済みとして保存する
-// （onSave(null)）。日時不明はフィードに出ず、統計のクリア本数は
-// 全期間にだけ数える。後から日時を入れる/不明に戻す切替もここから。
+// クリア記録シート（詳細メニューからだけ開く）。「日時を指定する」は
+// デフォルトオフで、オフのまま保存すると日時なしでクリア済みとして
+// 記録する（onSave(null)）。オンにすると日時を指定でき（デフォルト今、
+// 過去日時への後付けも可、未来日時は保存不可）、フィードに表示される。
+// 日時なしはフィードに出ず、統計のクリア本数は全期間にだけ数える。
+// 既存記録の変更時は、記録の状態に合わせてトグルの初期値を決める。
 function ClearRecordSheet({
   game,
   onSave,
@@ -4086,22 +4392,25 @@ function ClearRecordSheet({
   onClose: () => void
 }) {
   const [date, setDate] = useState(game.clearedAt ?? Date.now())
-  const [unknownDate, setUnknownDate] = useState(
-    isCleared(game) && !game.clearedAt
+  // 既存記録に日時がある場合だけオンで開く。新規・日時なしはオフ。
+  const [specifyDate, setSpecifyDate] = useState(
+    isCleared(game) && !!game.clearedAt
   )
-  const valid = unknownDate || date <= Date.now()
+  const valid = !specifyDate || date <= Date.now()
   return (
     <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
         navigationTitle={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
         navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: <Button title="キャンセル" action={onClose} />,
           confirmationAction: (
             <Button
               title="保存"
               disabled={!valid}
-              action={() => onSave(unknownDate ? null : date)}
+              action={() => onSave(specifyDate ? date : null)}
             />
           ),
         }}
@@ -4109,7 +4418,7 @@ function ClearRecordSheet({
         <Section
           footer={
             <Text>
-              {unknownDate
+              {!specifyDate
                 ? "日時なしでクリア済みとして記録します。フィードには表示されません。"
                 : valid
                   ? "フィードに「クリア！」として表示されます。"
@@ -4118,11 +4427,11 @@ function ClearRecordSheet({
           }
         >
           <Toggle
-            title="日時不明"
-            value={unknownDate}
-            onChanged={setUnknownDate}
+            title="日時を指定する"
+            value={specifyDate}
+            onChanged={setSpecifyDate}
           />
-          {unknownDate ? null : (
+          {!specifyDate ? null : (
             <DatePicker
               title="クリア日時"
               value={date}
@@ -4136,10 +4445,10 @@ function ClearRecordSheet({
   )
 }
 
-// プレイ時間調整シート。入力した時間で累計を上書きする基準点を
+// プレイ時間上書きシート。入力した時間で累計を上書きする基準点を
 // 履歴に残す。それ以前のセッションは累計計算から
 // 無視され、新しいセッションは上書き値に足されていく。削除で
-// 取り消し可能。計測中は累計が動き続けるため調整不可。
+// 取り消し可能。計測中は累計が動き続けるため上書き不可。
 function AdjustPlayTimeSheet({
   currentSec,
   isActive,
@@ -4169,8 +4478,10 @@ function AdjustPlayTimeSheet({
   return (
     <NavigationStack preferredColorScheme={appearancePref()}>
       <Form
-        navigationTitle="プレイ時間を調整"
+        navigationTitle="プレイ時間を上書き"
         navigationBarTitleDisplayMode="inline"
+        presentationDetents={[0.5]}
+        presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: <Button title="キャンセル" action={onClose} />,
           confirmationAction: (
@@ -4186,7 +4497,7 @@ function AdjustPlayTimeSheet({
           footer={
             <Text>
               {isActive
-                ? "計測中は調整できません。プレイを終了してから調整してください。"
+                ? "計測中は上書きできません。プレイを終了してから上書きしてください。"
                 : "入力した時間で累計を上書きします。それ以前のセッションは累計に数えられなくなり、新しいセッションは上書きした時間に足されていきます。履歴には「=○時間○分」の形で残り、削除すれば取り消せます。フィードには表示されません。"}
             </Text>
           }
@@ -4923,7 +5234,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.31</Text>
+            <Text>0.13.0</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
