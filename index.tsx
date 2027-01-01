@@ -186,6 +186,92 @@ function tapHaptic<T extends (...args: any[]) => any>(
   }) as T
 }
 
+// ---------- 起動・最小化診断（v0.20.2） ----------
+// scripting://run/... で既存インスタンスに戻った場合は onResume が
+// 呼ばれるため、リスナーは画面表示前から登録し、直近イベントを
+// アプリ全体で保持する。診断画面を開いたままでも更新されるよう、
+// 購読者へ通知する。通知本文そのものは保持せず、有無だけ記録する。
+type ResumeDiagnostic = {
+  receivedAt: number
+  count: number
+  resumeFromMinimized: unknown
+  widgetParameter: unknown
+  controlWidgetParameter: unknown
+  queryParameters: unknown
+  hasNotificationInfo: boolean
+  invocationSource: unknown
+  invocationCallerName: unknown
+  invocationCallerEnv: unknown
+}
+
+let latestResumeDiagnostic: ResumeDiagnostic | null = null
+let resumeDiagnosticCount = 0
+let resumeListenerRegistered = false
+let resumeListenerError = ""
+const resumeDiagnosticListeners = new Set<() => void>()
+
+function registerResumeDiagnostics() {
+  if (resumeListenerRegistered) return
+  try {
+    const scriptApi = Script as any
+    if (typeof scriptApi.onResume !== "function") {
+      resumeListenerError = "Script.onResume がありません"
+      return
+    }
+    scriptApi.onResume((details: any) => {
+      resumeDiagnosticCount += 1
+      latestResumeDiagnostic = {
+        receivedAt: Date.now(),
+        count: resumeDiagnosticCount,
+        resumeFromMinimized: details?.resumeFromMinimized,
+        widgetParameter: details?.widgetParameter,
+        controlWidgetParameter: details?.controlWidgetParameter,
+        queryParameters: details?.queryParameters,
+        hasNotificationInfo: !!details?.notificationInfo,
+        invocationSource: details?.invocation?.source,
+        invocationCallerName: details?.invocation?.caller?.name,
+        invocationCallerEnv: details?.invocation?.caller?.env,
+      }
+      resumeDiagnosticListeners.forEach((listener) => listener())
+    })
+    resumeListenerRegistered = true
+  } catch (e) {
+    resumeListenerError = e instanceof Error ? e.message : String(e)
+  }
+}
+
+registerResumeDiagnostics()
+
+function diagnosticValue(value: unknown): string {
+  if (value === undefined) return "未取得"
+  if (value === null) return "null"
+  if (typeof value === "boolean") return value ? "true" : "false"
+  if (typeof value === "string") return value || "（空文字）"
+  try {
+    const text = JSON.stringify(value)
+    if (!text) return String(value)
+    return text.length > 300 ? `${text.slice(0, 300)}...` : text
+  } catch (e) {
+    return String(value)
+  }
+}
+
+function scriptDiagnosticValue(read: () => unknown): string {
+  try {
+    return diagnosticValue(read())
+  } catch (e) {
+    return `取得不可（${e instanceof Error ? e.message : String(e)}）`
+  }
+}
+
+function diagnosticDateTime(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
 const ACCENT = "#6C5CE7"
 
 // 実効カラースキーム（設定のテーマ上書き込み）。Appが描画のたびに
@@ -6937,7 +7023,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.20.1"
+            value="0.20.2"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7232,7 +7318,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.20.1</Text>
+          <Text>0.20.2</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
@@ -7249,6 +7335,14 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
 }
 
 function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
+  const [, setResumeDiagTick] = useState(0)
+  useEffect(() => {
+    const listener = () => setResumeDiagTick((tick) => tick + 1)
+    resumeDiagnosticListeners.add(listener)
+    return () => {
+      resumeDiagnosticListeners.delete(listener)
+    }
+  }, [])
   const [coverDiag, setCoverDiag] = useState(getLiveActivityCoverDiag())
   const [intentDiag, setIntentDiag] = useState(() => {
     try {
@@ -7283,6 +7377,9 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
     }
   }
 
+  const scriptApi = Script as any
+  const resumeDiag = latestResumeDiagnostic
+
   return (
     <List
       listStyle="plain"
@@ -7290,6 +7387,87 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
       navigationBarTitleDisplayMode="inline"
       safeAreaInset={miniPlayerInset(!!ctx.data.active)}
     >
+      <Section
+        header={<Text>起動・最小化</Text>}
+        footer={
+          <Text>
+            scripting://run/...で既存インスタンスに戻った場合は、直近のresumeイベントがここに記録されます。新規インスタンスが作られた場合は、この画面のイベント件数は増えません。
+          </Text>
+        }
+      >
+        <LabeledContent title="最小化対応">
+          <Text>
+            {scriptDiagnosticValue(() => scriptApi.supportsMinimization())}
+          </Text>
+        </LabeledContent>
+        <LabeledContent title="最小化中">
+          <Text>{scriptDiagnosticValue(() => scriptApi.isMinimized())}</Text>
+        </LabeledContent>
+        <LabeledContent title="Script.name">
+          <Text>{scriptDiagnosticValue(() => scriptApi.name)}</Text>
+        </LabeledContent>
+        <LabeledContent title="Script.env">
+          <Text>{scriptDiagnosticValue(() => scriptApi.env)}</Text>
+        </LabeledContent>
+        <LabeledContent title="onResume登録">
+          <Text>
+            {resumeListenerRegistered
+              ? "登録済み"
+              : `未登録${resumeListenerError ? `（${resumeListenerError}）` : ""}`}
+          </Text>
+        </LabeledContent>
+        <LabeledContent title="resume件数">
+          <Text>{resumeDiagnosticCount}件</Text>
+        </LabeledContent>
+        {resumeDiag ? (
+          <Group>
+            <Text font={13}>
+              直近の受信: {diagnosticDateTime(resumeDiag.receivedAt)}
+            </Text>
+            <Text font={13}>
+              resumeFromMinimized:{" "}
+              {diagnosticValue(resumeDiag.resumeFromMinimized)}
+            </Text>
+            <Text font={13}>
+              widgetParameter: {diagnosticValue(resumeDiag.widgetParameter)}
+            </Text>
+            <Text font={13}>
+              controlWidgetParameter:{" "}
+              {diagnosticValue(resumeDiag.controlWidgetParameter)}
+            </Text>
+            <Text font={13}>
+              queryParameters: {diagnosticValue(resumeDiag.queryParameters)}
+            </Text>
+            <Text font={13}>
+              notificationInfo: {resumeDiag.hasNotificationInfo ? "あり" : "なし"}
+            </Text>
+            <Text font={13}>
+              invocation.source: {diagnosticValue(resumeDiag.invocationSource)}
+            </Text>
+            <Text font={13}>
+              invocation.caller.name:{" "}
+              {diagnosticValue(resumeDiag.invocationCallerName)}
+            </Text>
+            <Text font={13}>
+              invocation.caller.env:{" "}
+              {diagnosticValue(resumeDiag.invocationCallerEnv)}
+            </Text>
+          </Group>
+        ) : (
+          <Text font={13} foregroundStyle="secondaryLabel">
+            直近のresumeイベント: 未受信
+          </Text>
+        )}
+        <Button
+          title="表示を更新"
+          systemImage="arrow.clockwise"
+          action={() => {
+            haptic("light")
+            setResumeDiagTick((tick) => tick + 1)
+          }}
+        />
+      </Section>
+
       <Section
         header={<Text>Live Activity</Text>}
         footer={
