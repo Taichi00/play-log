@@ -169,14 +169,14 @@ function miniPlayerInset(active: boolean) {
 }
 
 // ゲームタブのリスト末尾スペーサー。追加ボタンはタブレベルの
-// 固定オーバーレイ（v0.15.2）で、計測中はその上にミニプレイヤーが
-// 浮くため、末尾が隠れない高さを空ける。
+// 固定オーバーレイ（v0.15.2）で、計測中はミニプレイヤーの上に
+// 浮く（v0.16.4）ため、末尾が隠れない高さを空ける。
 // fab=trueのページ（入口・一覧）は追加ボタン分を常に空け、
-// 詳細画面（fab=false）は計測中のみ空ける。
+// 詳細画面（fab=false）は計測中のみミニプレイヤー分を空ける。
 // 選択モード中は下ToolBarが安全領域を取るためスペーサー不要。
 function gamesBottomInset(active: boolean, selecting = false, fab = false) {
   if (selecting) return undefined
-  const height = active ? 138 : fab ? 76 : 0
+  const height = active ? (fab ? 126 : 84) : fab ? 76 : 0
   return height
     ? {
         bottom: {
@@ -966,11 +966,10 @@ function App() {
             </TabView>
           </Group>
           <VStack
-            // ゲームタブは追加ボタン（固定オーバーレイ）の上に
-            // ミニプレイヤーを浮かせて重ならないようにする。
-            // selection.valueはJSX内で読むことでタブ切替に追従する。
+            // ミニプレイヤーは全タブ共通の通常位置（v0.16.4）。
+            // ゲームタブの追加ボタンは計測中この上に浮く。
             padding={{
-              bottom: selection.value === "games" ? 128 : 60,
+              bottom: 60,
               horizontal: 12,
             }}
             animation={{
@@ -998,6 +997,8 @@ function App() {
               ミニプレイヤーと同じタブレベルのオーバーレイとして固定し、
               ページ遷移のアニメーションに追従させない。
               ゲームタブ表示中のみ・選択モード中とゲーム詳細では非表示。
+              計測中はミニプレイヤー（bottom 60・高さ約68）の上に
+              12pt空けて表示する（v0.16.4）。
               selection/gamesPathのvalueはJSX内で読むことで追従する。 */}
           {selection.value === "games" &&
           !selectingGames &&
@@ -1005,8 +1006,16 @@ function App() {
             "game:"
           ) ? (
             <HStack
-              padding={{ bottom: 76, leading: 16, trailing: 22 }}
+              padding={{
+                bottom: data.active ? 140 : 76,
+                leading: 16,
+                trailing: 22,
+              }}
               frame={{ maxWidth: "infinity" }}
+              animation={{
+                animation: Animation.smooth({ duration: 0.35 }),
+                value: data.active ? "active" : "idle",
+              }}
             >
               <Spacer />
               <ZStack
@@ -6506,7 +6515,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.16.3</Text>
+            <Text>0.16.4</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
