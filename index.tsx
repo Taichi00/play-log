@@ -4022,7 +4022,7 @@ function EditGameSheet({
       <Form
         navigationTitle="ゲーム情報を編集"
         navigationBarTitleDisplayMode="inline"
-        presentationDetents={[0.5]}
+        presentationDetents={[0.5, 1.0]}
         presentationDragIndicator="visible"
         toolbar={{
           cancellationAction: <Button title="キャンセル" action={onClose} />,
@@ -5266,7 +5266,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.13.4</Text>
+            <Text>0.13.5</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
