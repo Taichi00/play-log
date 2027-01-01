@@ -1202,7 +1202,7 @@ const MEDAL_IMAGE = (() => {
   }
 })()
 
-// グリッド表示用メダル。画像の形に沿った半透明白の枠線を
+// グリッド表示用メダル。画像の形に沿った黒の枠線（透明度80%）を
 // シルエット膨張で焼き込んだ別画像（121x160、周囲8pxの余白込み）。
 // カバー画像の上でも輪郭が埋もれないようにする（v0.12.22）。
 const MEDAL_OUTLINE_IMAGE = (() => {
@@ -1232,7 +1232,7 @@ function MedalImage({
 }: {
   height: number
   inline?: boolean
-  // グリッド表示用に半透明白の枠線入り画像を使う
+  // グリッド表示用に黒枠線（透明度80%）入り画像を使う
   outlined?: boolean
 }) {
   // 枠線入りは121x160（周囲の余白込み）、通常は105x144
@@ -4816,7 +4816,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
 
         <Section header={<Text>PlayLogについて</Text>}>
           <LabeledContent title="バージョン">
-            <Text>0.12.26</Text>
+            <Text>0.12.27</Text>
           </LabeledContent>
           <LabeledContent title="登録ゲーム">
             <Text>{ctx.data.games.length}本</Text>
