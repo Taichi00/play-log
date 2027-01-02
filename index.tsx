@@ -7195,7 +7195,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.22.1"
+            value="0.22.2"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7490,7 +7490,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.22.1</Text>
+          <Text>0.22.2</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>

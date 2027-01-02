@@ -1,7 +1,8 @@
 // PlayLog App Intents: pause/resume button on the Live Activity.
 //
-// IMPORTANT: this file is deliberately self-contained (no local
-// imports), mirroring KaraokeRecorder's app_intents.tsx whose stop
+// IMPORTANT: this file is deliberately self-contained (the only
+// local import is the side-effect builder registration below),
+// mirroring KaraokeRecorder's app_intents.tsx whose stop
 // button works on device. v0.7.0 imported ./core and wrote
 // Documents/playlog.json directly; on device the button did nothing
 // (the intent environment cannot be assumed to resolve local modules
@@ -27,6 +28,15 @@
 // Storage that the app applies at the tap timestamp.
 
 import { AppIntentManager, AppIntentProtocol, LiveActivity, Path } from "scripting"
+// Side-effect import: registers the PlayLiveActivity builder in the
+// intent environment. LiveActivity.from() only returns an object
+// with update() when the builder is registered in the current run
+// (official docs, remote_updates/live_activities); without this the
+// intent got a bare object and update was undefined (v0.22.1 diag).
+// The circular import is safe: live_activity.tsx only references
+// TogglePlayPauseIntent inside its builder render function, which
+// runs after both modules have finished loading.
+import "./live_activity"
 
 declare const FileManager: any
 declare const Storage: any
@@ -107,7 +117,14 @@ async function updateLiveActivity(state: any): Promise<number> {
       continue
     }
     if (act.name && act.name !== "PlayLiveActivity") continue
-    await LA.from(act.id, "PlayLiveActivity").update(state)
+    const activity = LA.from(act.id, "PlayLiveActivity")
+    // Guard: if the builder somehow is not registered in this
+    // environment, from() returns an object without update().
+    // Skip instead of throwing so the mirror write and the app
+    // notification still happen; the app then syncs the Live
+    // Activity itself via its polling path.
+    if (!activity || typeof activity.update !== "function") continue
+    await activity.update(state)
     updated++
   }
   return updated
