@@ -4524,14 +4524,20 @@ function GameDetail({
 }) {
   const data = useData(ctx)
   const game = data.games.find((g) => g.id === gameId)
-  const [editingSession, setEditingSession] = useState<Session | null>(null)
-  const [showManual, setShowManual] = useState(false)
-  const [editingPost, setEditingPost] = useState<Post | null>(null)
-  const [showEdit, setShowEdit] = useState(false)
-  const [showClear, setShowClear] = useState(false)
-  const [showAdjust, setShowAdjust] = useState(false)
-  const [editingDormant, setEditingDormant] =
-    useState<DormantEvent | null>(null)
+  // シート状態は単一のunionに一本化する（v0.22.5）。複数のbooleanを
+  // 束ねると、シートを閉じるアニメーション中に次のシートを開いた
+  // ときなどにフラグが競合し、優先順位の高い別シートが表示される
+  // 余地があった。unionなら同時に開くシートは常に1つだけになる。
+  type DetailSheet =
+    | { kind: "manual" }
+    | { kind: "session"; session: Session }
+    | { kind: "post"; post: Post }
+    | { kind: "dormant"; event: DormantEvent }
+    | { kind: "edit" }
+    | { kind: "clear" }
+    | { kind: "adjust" }
+  const [detailSheet, setDetailSheet] = useState<DetailSheet | null>(null)
+  const closeSheet = () => setDetailSheet(null)
   const coverFile = game ? coverPath(game) : undefined
   const coverUrl = game?.coverUrl
   // Include coverUrl in the key: changing the cover overwrites the same
@@ -4703,19 +4709,53 @@ function GameDetail({
               systemImage="pencil"
               action={() => {
                 haptic("light")
-                setShowEdit(true)
+                setDetailSheet({ kind: "edit" })
               }}
             />
           </ToolbarItem>
           <ToolbarSpacer sizing="fixed" placement="topBarTrailing" />
           <ToolbarItem placement="topBarTrailing">
+            {/* クリア記録の有無で上書き・休眠の位置がずれないよう、
+                取り消し項目は一番下に置く（v0.22.5）。以前はクリア後に
+                取り消しが挿入されて下の項目が1つずれ、誤タップで
+                休眠イベントを作る余地があった。 */}
             <Menu title="" systemImage="ellipsis">
               <Button
                 title={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
                 systemImage="trophy"
                 action={() => {
                   haptic("light")
-                  setShowClear(true)
+                  setDetailSheet({ kind: "clear" })
+                }}
+              />
+              <Button
+                title="プレイ時間を上書き"
+                systemImage="slider.horizontal.3"
+                action={() => {
+                  haptic("light")
+                  setDetailSheet({ kind: "adjust" })
+                }}
+              />
+              <Button
+                title={dormantNow ? "休眠を解除" : "休眠する"}
+                systemImage={dormantNow ? "sun.max" : "moon.zzz"}
+                action={() => {
+                  // 切り替え日時をイベントとして記録する（v0.15.0）。
+                  // 履歴から日時編集・取り消しができる。
+                  const event: DormantEvent = {
+                    id: uid(),
+                    gameId,
+                    at: Date.now(),
+                    dormant: !isDormant(ctx.data, gameId),
+                  }
+                  ctx.update({
+                    ...ctx.data,
+                    dormantEvents: [
+                      event,
+                      ...(ctx.data.dormantEvents ?? []),
+                    ],
+                  })
+                  haptic("medium")
                 }}
               />
               {isCleared(game) ? (
@@ -4746,62 +4786,19 @@ function GameDetail({
                   }}
                 />
               ) : null}
-              <Button
-                title="プレイ時間を上書き"
-                systemImage="slider.horizontal.3"
-                action={() => {
-                  haptic("light")
-                  setShowAdjust(true)
-                }}
-              />
-              <Button
-                title={dormantNow ? "休眠を解除" : "休眠する"}
-                systemImage={dormantNow ? "sun.max" : "moon.zzz"}
-                action={() => {
-                  // 切り替え日時をイベントとして記録する（v0.15.0）。
-                  // 履歴から日時編集・取り消しができる。
-                  const event: DormantEvent = {
-                    id: uid(),
-                    gameId,
-                    at: Date.now(),
-                    dormant: !isDormant(ctx.data, gameId),
-                  }
-                  ctx.update({
-                    ...ctx.data,
-                    dormantEvents: [
-                      event,
-                      ...(ctx.data.dormantEvents ?? []),
-                    ],
-                  })
-                  haptic("medium")
-                }}
-              />
             </Menu>
           </ToolbarItem>
         </Toolbar>
       }
       sheet={{
-        isPresented:
-          showManual ||
-          editingSession !== null ||
-          editingPost !== null ||
-          editingDormant !== null ||
-          showEdit ||
-          showClear ||
-          showAdjust,
+        isPresented: detailSheet !== null,
         onChanged: (presented: boolean) => {
           sheetHaptic(presented)
           if (!presented) {
-            setShowManual(false)
-            setEditingSession(null)
-            setEditingPost(null)
-            setEditingDormant(null)
-            setShowEdit(false)
-            setShowClear(false)
-            setShowAdjust(false)
+            setDetailSheet(null)
           }
         },
-        content: showClear ? (
+        content: detailSheet?.kind === "clear" ? (
           <ClearRecordSheet
             key={`clear:${game.id}:${game.clearedAt ?? 0}:${
               isCleared(game) ? 1 : 0
@@ -4821,11 +4818,11 @@ function GameDetail({
                 }),
               })
               haptic("success")
-              setShowClear(false)
+              closeSheet()
             }}
-            onClose={() => setShowClear(false)}
+            onClose={() => closeSheet()}
           />
-        ) : showAdjust ? (
+        ) : detailSheet?.kind === "adjust" ? (
           <AdjustPlayTimeSheet
             key={`adjust:${game.id}`}
             currentSec={gameTotalSec(data, gameId)}
@@ -4844,55 +4841,56 @@ function GameDetail({
                 sessions: [session, ...ctx.data.sessions],
               })
               haptic("success")
-              setShowAdjust(false)
+              closeSheet()
             }}
-            onClose={() => setShowAdjust(false)}
+            onClose={() => closeSheet()}
           />
-        ) : showEdit ? (
+        ) : detailSheet?.kind === "edit" ? (
           <EditGameSheet
             key={game.id}
             ctx={ctx}
             game={game}
-            onClose={() => setShowEdit(false)}
+            onClose={() => closeSheet()}
           />
-        ) : editingDormant ? (
+        ) : detailSheet?.kind === "dormant" ? (
           <DormantEditSheet
-            key={editingDormant.id}
-            event={editingDormant}
+            key={detailSheet.event.id}
+            event={detailSheet.event}
             onSave={(at) => {
               ctx.update({
                 ...ctx.data,
                 dormantEvents: (ctx.data.dormantEvents ?? []).map((e) =>
-                  e.id === editingDormant.id ? { ...e, at } : e
+                  e.id === detailSheet.event.id ? { ...e, at } : e
                 ),
               })
               haptic("success")
-              setEditingDormant(null)
+              closeSheet()
             }}
-            onClose={() => setEditingDormant(null)}
+            onClose={() => closeSheet()}
           />
-        ) : editingPost ? (
+        ) : detailSheet?.kind === "post" ? (
           <EditPostSheet
-            key={editingPost.id}
-            post={editingPost}
+            key={detailSheet.post.id}
+            post={detailSheet.post}
             onSave={(text) => {
               ctx.update({
                 ...ctx.data,
                 posts: ctx.data.posts.map((p) =>
-                  p.id === editingPost.id ? { ...p, text } : p
+                  p.id === detailSheet.post.id ? { ...p, text } : p
                 ),
               })
               haptic("success")
-              setEditingPost(null)
+              closeSheet()
             }}
-            onClose={() => setEditingPost(null)}
+            onClose={() => closeSheet()}
           />
         ) : (
           <SessionEditSheet
-            key={editingSession ? editingSession.id : "new"}
-            session={editingSession}
+            key={detailSheet?.kind === "session" ? detailSheet.session.id : "new"}
+            session={detailSheet?.kind === "session" ? detailSheet.session : null}
             onSave={(startedAt, durationSec) => {
-              if (editingSession) {
+              if (detailSheet?.kind === "session") {
+                const editingSession = detailSheet.session
                 ctx.update({
                   ...ctx.data,
                   sessions: ctx.data.sessions.map((s) =>
@@ -4915,13 +4913,9 @@ function GameDetail({
                 })
               }
               haptic("success")
-              setShowManual(false)
-              setEditingSession(null)
+              closeSheet()
             }}
-            onClose={() => {
-              setShowManual(false)
-              setEditingSession(null)
-            }}
+            onClose={closeSheet}
           />
         ),
       }}
@@ -5127,7 +5121,7 @@ function GameDetail({
               contentShape={{ type: "rect", cornerRadius: 999 }}
               onTapGesture={() => {
                 haptic("light")
-                setShowManual(true)
+                setDetailSheet({ kind: "manual" })
               }}
             >
               <Image systemName="square.and.pencil" foregroundStyle={fg ?? fg2} />
@@ -5154,7 +5148,7 @@ function GameDetail({
                       tint={editTint}
                       action={() => {
                         haptic("light")
-                        setEditingDormant(entry.event)
+                        setDetailSheet({ kind: "dormant", event: entry.event })
                       }}
                     />,
                   ],
@@ -5187,7 +5181,7 @@ function GameDetail({
                         systemImage="pencil"
                         action={() => {
                         haptic("light")
-                        setEditingDormant(entry.event)
+                        setDetailSheet({ kind: "dormant", event: entry.event })
                       }}
                       />
                       <Button
@@ -5256,7 +5250,7 @@ function GameDetail({
                           tint={editTint}
                           action={() => {
                           haptic("light")
-                          setEditingSession(entry.session)
+                          setDetailSheet({ kind: "session", session: entry.session })
                         }}
                         />,
                       ],
@@ -5294,7 +5288,7 @@ function GameDetail({
                         systemImage="pencil"
                         action={() => {
                           haptic("light")
-                          setEditingSession(entry.session)
+                          setDetailSheet({ kind: "session", session: entry.session })
                         }}
                       />
                     ) : null}
@@ -5390,7 +5384,7 @@ function GameDetail({
                   posts: ctx.data.posts.filter((p) => p.id !== post.id),
                 })
               }
-              onEdit={() => setEditingPost(post)}
+              onEdit={() => setDetailSheet({ kind: "post", post })}
               onDelete={() => {
                 void (async () => {
                   if (await confirmDelete("この投稿を削除します。")) {
@@ -7294,7 +7288,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.22.4"
+            value="0.22.5"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7589,7 +7583,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.22.4</Text>
+          <Text>0.22.5</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
