@@ -230,7 +230,40 @@ const builder: LiveActivityUIBuilder<PlayState> = (state) => (
   </LiveActivityUI>
 )
 
-export const PlayLiveActivity = LiveActivity.register(
-  "PlayLiveActivity",
-  builder
-)
+// Register exactly once per JS context. live_activity.tsx is both
+// an entry point (Live Activity extension) and imported by
+// app_intents.tsx (so the builder exists in the intent
+// environment), and app_intents.tsx is imported back here for the
+// button intent. That cycle can make the host evaluate this module
+// twice in one context, and a second register() with the same name
+// throws ("Registering the same builder name repeatedly is not
+// allowed", seen on the Lock Screen in v0.22.2). Cache the factory
+// on globalThis so re-evaluation reuses it; if the native registry
+// already has the builder from another context, fall back to a
+// no-op factory instead of crashing module load (starting is
+// best-effort in index.tsx, and intent updates go through
+// LiveActivity.from(), which only needs the builder registered).
+const globalCache: any = globalThis as any
+function registerPlayLiveActivity(): any {
+  if (globalCache.__playLogLiveActivityFactory) {
+    return globalCache.__playLogLiveActivityFactory
+  }
+  try {
+    const factory = LiveActivity.register("PlayLiveActivity", builder)
+    globalCache.__playLogLiveActivityFactory = factory
+    return factory
+  } catch (e) {
+    if (globalCache.__playLogLiveActivityFactory) {
+      return globalCache.__playLogLiveActivityFactory
+    }
+    const fallback = () => ({
+      start: async () => false,
+      update: async () => {},
+      end: async () => {},
+    })
+    globalCache.__playLogLiveActivityFactory = fallback
+    return fallback
+  }
+}
+
+export const PlayLiveActivity = registerPlayLiveActivity()

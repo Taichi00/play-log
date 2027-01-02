@@ -144,7 +144,19 @@ async function readMirror(): Promise<any | null> {
   }
 }
 
-export const TogglePlayPauseIntent = AppIntentManager.register({
+// Same double-evaluation guard as the builder registration in
+// live_activity.tsx: the circular import can evaluate this module
+// twice in one context, so register the intent only once and reuse
+// the cached handle. If registration throws because the native
+// registry already has it, fall back to a callable that returns a
+// plain params object so rendering the button never crashes.
+const globalCache: any = globalThis as any
+function registerTogglePlayPauseIntent(): any {
+  if (globalCache.__playLogToggleIntent) {
+    return globalCache.__playLogToggleIntent
+  }
+  try {
+    const intent = AppIntentManager.register({
   name: "TogglePlayPauseIntent",
   protocol: AppIntentProtocol.LiveActivityIntent,
   perform: async (params?: TogglePlayPauseParams) => {
@@ -246,4 +258,17 @@ export const TogglePlayPauseIntent = AppIntentManager.register({
       }
     }
   },
-})
+    })
+    globalCache.__playLogToggleIntent = intent
+    return intent
+  } catch (e) {
+    if (globalCache.__playLogToggleIntent) {
+      return globalCache.__playLogToggleIntent
+    }
+    const fallback = (params?: TogglePlayPauseParams) => params
+    globalCache.__playLogToggleIntent = fallback
+    return fallback
+  }
+}
+
+export const TogglePlayPauseIntent = registerTogglePlayPauseIntent()
