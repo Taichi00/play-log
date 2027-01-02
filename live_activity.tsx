@@ -232,10 +232,9 @@ const builder: LiveActivityUIBuilder<PlayState> = (state) => (
 
 // Register exactly once per JS context. live_activity.tsx is both
 // an entry point (Live Activity extension) and imported by
-// app_intents.tsx (so the builder exists in the intent
-// environment), and app_intents.tsx is imported back here for the
-// button intent. That cycle can make the host evaluate this module
-// twice in one context, and a second register() with the same name
+// index.tsx, and it imports app_intents.tsx for the button intent.
+// The host can evaluate this module twice in one context, and a
+// second register() with the same name
 // throws ("Registering the same builder name repeatedly is not
 // allowed", seen on the Lock Screen in v0.22.2). Cache the factory
 // on globalThis so re-evaluation reuses it; if the native registry

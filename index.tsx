@@ -232,6 +232,35 @@ function readMinimizeDiagnostic(): { count: number; lastAt: number } {
   return { count: 0, lastAt: 0 }
 }
 
+// 本体側ブレッドクラム（v0.22.4）: Live Activityボタン押下時に
+// 本体インスタンスが落ちる件の切り分け用。Intent適用経路の各段階を
+// 共有ストレージに残し、落ちた直前にどこまで進んでいたかを
+// 次回起動後の診断画面で確認できるようにする。直近10件。
+const BREADCRUMB_KEY = "playlogMainBreadcrumb"
+type Breadcrumb = { at: number; event: string }
+function readBreadcrumbs(): Breadcrumb[] {
+  try {
+    const raw = Storage.get(BREADCRUMB_KEY, { shared: true })
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (b) => b && typeof b.at === "number" && typeof b.event === "string"
+      )
+    }
+  } catch (e) {
+    // 診断は本体を壊さない。
+  }
+  return []
+}
+function breadcrumb(event: string) {
+  try {
+    const next = [...readBreadcrumbs(), { at: Date.now(), event }].slice(-10)
+    Storage.set(BREADCRUMB_KEY, JSON.stringify(next), { shared: true })
+  } catch (e) {
+    // 診断は本体を壊さない。
+  }
+}
+
 function registerResumeDiagnostics() {
   if (resumeListenerRegistered) return
   try {
@@ -644,6 +673,8 @@ function App() {
   const lastTimerChangedRef = useRef(0)
   const lastToggleRequestRef = useRef(0)
   const lastMirrorUpdatedRef = useRef(0)
+  // Intent適用中フラグ: ポーリングの再入と、HLTB補完との同時実行を防ぐ。
+  const intentApplyingRef = useRef(false)
 
   // タブ切り替えの触覚（選択の変化なので selection）
   useEffect(() => {
@@ -655,6 +686,7 @@ function App() {
   }, [])
 
   useEffect(() => {
+    breadcrumb("本体起動")
     void (async () => {
       const loadedData = await loadData()
       dataRef.current = loadedData
@@ -722,7 +754,7 @@ function App() {
   //   the tap timestamp.
   useEffect(() => {
     const timer = setInterval(() => {
-      if (!intentReadyRef.current) return
+      if (!intentReadyRef.current || intentApplyingRef.current) return
       try {
         const requestedAt =
           Storage.get(TIMER_TOGGLE_REQUEST_KEY, { shared: true }) || 0
@@ -730,12 +762,14 @@ function App() {
           lastToggleRequestRef.current = requestedAt
           const current = dataRef.current
           if (current.active && requestedAt > current.active.startedAt) {
+            breadcrumb("依頼フラグ検知・適用")
             const next: PlayLogData = {
               ...current,
               active: toggledActive(current.active, requestedAt),
             }
             update(next)
             void syncLiveActivity(next, true)
+            breadcrumb("依頼フラグ適用完了")
             return
           }
         }
@@ -743,31 +777,46 @@ function App() {
           Storage.get(TIMER_CHANGED_KEY, { shared: true }) || 0
         if (changedAt > lastTimerChangedRef.current) {
           lastTimerChangedRef.current = changedAt
+          intentApplyingRef.current = true
+          breadcrumb("Intent変更検知")
           void (async () => {
-            // The intent toggled the App Group mirror; apply it to
-            // the real data. (v0.7.0 intents wrote playlog.json
-            // directly, so fall back to reloading the file.)
-            const mirror = await readLiveTimerMirror()
-            const current = dataRef.current
-            if (
-              mirror &&
-              mirror.source === "intent" &&
-              mirror.updatedAt > lastMirrorUpdatedRef.current &&
-              mirror.active &&
-              current.active &&
-              mirror.active.id === current.active.id
-            ) {
-              lastMirrorUpdatedRef.current = mirror.updatedAt
-              const next: PlayLogData = { ...current, active: mirror.active }
-              update(next)
-              void syncLiveActivity(next, true)
-              return
+            try {
+              // The intent toggled the App Group mirror; apply it to
+              // the real data. (v0.7.0 intents wrote playlog.json
+              // directly, so fall back to reloading the file.)
+              const mirror = await readLiveTimerMirror()
+              breadcrumb("ミラー読込完了")
+              const current = dataRef.current
+              if (
+                mirror &&
+                mirror.source === "intent" &&
+                mirror.updatedAt > lastMirrorUpdatedRef.current &&
+                mirror.active &&
+                current.active &&
+                mirror.active.id === current.active.id
+              ) {
+                lastMirrorUpdatedRef.current = mirror.updatedAt
+                const next: PlayLogData = { ...current, active: mirror.active }
+                update(next)
+                breadcrumb("ミラー適用完了・LA同期開始")
+                await syncLiveActivity(next, true)
+                breadcrumb("LA同期完了")
+                return
+              }
+              breadcrumb("ミラー不一致・ファイル再読込")
+              const fresh = await loadData()
+              dataRef.current = fresh
+              dataObs.setValue(fresh)
+              setData(fresh)
+              await syncLiveActivity(fresh, true)
+              breadcrumb("再読込・LA同期完了")
+            } catch (e) {
+              breadcrumb(
+                `Intent適用例外: ${e instanceof Error ? e.message : String(e)}`
+              )
+            } finally {
+              intentApplyingRef.current = false
             }
-            const fresh = await loadData()
-            dataRef.current = fresh
-            dataObs.setValue(fresh)
-            setData(fresh)
-            void syncLiveActivity(fresh, true)
           })()
         }
       } catch (e) {
@@ -781,7 +830,11 @@ function App() {
     dataRef.current = next
     dataObs.setValue(next)
     setData(next)
-    void saveData(next)
+    // 保存失敗を未処理rejectionにしない（ホストがインスタンスを
+    // 終了させる要因になりうるため、必ず捕捉して記録する）。
+    saveData(next).catch((e) => {
+      breadcrumb(`保存例外: ${e instanceof Error ? e.message : String(e)}`)
+    })
   }
 
   function updateSettings(patch: Partial<PlayLogSettings>) {
@@ -958,6 +1011,8 @@ function App() {
       let processed = 0
       for (const target of targets) {
         if (processed >= 40) break
+        // Intent適用中は重い更新を重ねない（競合回避）。
+        while (intentApplyingRef.current) await sleep(300)
         const searchTitle = target.originalTitle || target.title
         if (hasJapanese(searchTitle) && target.igdbId != null) {
           // No English title yet (IGDB lookup failed or no
@@ -1018,7 +1073,51 @@ function App() {
     }
   }
 
-  async function syncLiveActivity(d: PlayLogData, startIfNeeded = false) {
+  // Live Activity同期は直列化し、実行中の追加要求は最新だけに
+  // まとめる。並行実行すると activityRef がまだ無い状態で
+  // start() が二重に走ったり、ミラー書き込みが競合したりする。
+  const syncChainRef = useRef<Promise<void>>(Promise.resolve())
+  const syncPendingRef = useRef<{
+    d: PlayLogData
+    startIfNeeded: boolean
+  } | null>(null)
+  const syncRunningRef = useRef(false)
+  function syncLiveActivity(
+    d: PlayLogData,
+    startIfNeeded = false
+  ): Promise<void> {
+    if (syncRunningRef.current) {
+      syncPendingRef.current = {
+        d,
+        startIfNeeded:
+          startIfNeeded || (syncPendingRef.current?.startIfNeeded ?? false),
+      }
+      return syncChainRef.current
+    }
+    syncRunningRef.current = true
+    syncChainRef.current = (async () => {
+      try {
+        let current: { d: PlayLogData; startIfNeeded: boolean } | null = {
+          d,
+          startIfNeeded,
+        }
+        while (current) {
+          await syncLiveActivityNow(current.d, current.startIfNeeded)
+          current = syncPendingRef.current
+          syncPendingRef.current = null
+        }
+      } catch (e) {
+        breadcrumb(
+          `LA同期例外: ${e instanceof Error ? e.message : String(e)}`
+        )
+      } finally {
+        syncRunningRef.current = false
+      }
+    })()
+    return syncChainRef.current
+  }
+
+  async function syncLiveActivityNow(d: PlayLogData, startIfNeeded = false) {
     // Copy the cover into the App Group container first; the Live
     // Activity UI cannot read app Documents. Every start/update path
     // (start, pause, resume, app relaunch) goes through here, so the
@@ -7195,7 +7294,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.22.3"
+            value="0.22.4"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7490,7 +7589,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.22.3</Text>
+          <Text>0.22.4</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
@@ -7652,6 +7751,14 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
           action={() => {
             haptic("light")
             setResumeDiagTick((tick) => tick + 1)
+            try {
+              setIntentDiag(
+                Storage.get(INTENT_DIAG_KEY, { shared: true }) ||
+                  "未実行（Live Activityのボタンを押すと記録）"
+              )
+            } catch (e) {
+              // Keep the previous diagnostic.
+            }
           }}
         />
       </Section>
@@ -7666,6 +7773,23 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
       >
         <Text font={13}>Live Activityカバー: {coverDiag}</Text>
         <Text font={13}>一時停止ボタン: {intentDiag}</Text>
+        <Text font={13} fontWeight="semibold">
+          本体ブレッドクラム（直近）
+        </Text>
+        {readBreadcrumbs().length ? (
+          readBreadcrumbs()
+            .slice()
+            .reverse()
+            .map((b, i) => (
+              <Text key={i} font={13}>
+                {diagnosticDateTime(b.at)} {b.event}
+              </Text>
+            ))
+        ) : (
+          <Text font={13} foregroundStyle="secondaryLabel">
+            未記録
+          </Text>
+        )}
         <Button
           title="カバー準備をテスト"
           systemImage="photo"

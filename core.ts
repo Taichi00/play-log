@@ -283,7 +283,23 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+// Prepared thumbnails are cached per cover reference so repeated
+// Live Activity syncs (every pause/resume, every intent poll) do
+// not re-stat and re-decode the image each time.
+const liveActivityCoverCache = new Map<string, string>()
+
 export async function prepareLiveActivityCover(
+  game: Game
+): Promise<string | null> {
+  const cacheKey = `${game.id}|${game.coverFile ?? ""}|${game.coverUrl ?? ""}`
+  const cached = liveActivityCoverCache.get(cacheKey)
+  if (cached) return cached
+  const prepared = await prepareLiveActivityCoverUncached(game)
+  if (prepared) liveActivityCoverCache.set(cacheKey, prepared)
+  return prepared
+}
+
+async function prepareLiveActivityCoverUncached(
   game: Game
 ): Promise<string | null> {
   const trail: string[] = []
@@ -633,9 +649,36 @@ export async function loadData(): Promise<PlayLogData> {
   }
 }
 
-export async function saveData(data: PlayLogData): Promise<void> {
-  await FileManager.createDirectory(coversDir(), true)
-  await FileManager.writeAsString(dataFile(), JSON.stringify(data, null, 2))
+// Saves are serialized and coalesced: update() fires from many
+// places (timer actions, intent polling, HLTB backfill) and two
+// concurrent writeAsString calls on the same file can interleave
+// or fail in the host. Only the latest pending snapshot is kept,
+// so a burst collapses into at most one extra write.
+let saveInFlight: Promise<void> | null = null
+let savePending: PlayLogData | null = null
+export function saveData(data: PlayLogData): Promise<void> {
+  savePending = data
+  if (!saveInFlight) {
+    saveInFlight = (async () => {
+      let firstError: unknown = null
+      while (savePending) {
+        const snapshot = savePending
+        savePending = null
+        try {
+          await FileManager.createDirectory(coversDir(), true)
+          await FileManager.writeAsString(
+            dataFile(),
+            JSON.stringify(snapshot, null, 2)
+          )
+        } catch (e) {
+          if (!firstError) firstError = e
+        }
+      }
+      saveInFlight = null
+      if (firstError) throw firstError
+    })()
+  }
+  return saveInFlight
 }
 
 // ---------- timer math ----------
@@ -698,15 +741,33 @@ export type LiveTimerMirror = {
   source: "app" | "intent"
 }
 
-export async function writeLiveTimerMirror(
+// App-side mirror writes are serialized and skipped when nothing
+// but the timestamp would change, so the app does not churn the
+// shared file (or overwrite a just-written intent mirror) on every
+// Live Activity sync.
+let mirrorWriteChain: Promise<void> = Promise.resolve()
+let lastMirrorSignature = ""
+export function writeLiveTimerMirror(
   mirror: LiveTimerMirror
 ): Promise<void> {
-  const dir = FileManager.appGroupDocumentsDirectory
-  if (!dir) return
-  await FileManager.writeAsString(
-    Path.join(dir, LIVE_TIMER_FILE),
-    JSON.stringify(mirror)
-  )
+  const signature = JSON.stringify({
+    active: mirror.active,
+    title: mirror.title,
+    platform: mirror.platform,
+    coverPath: mirror.coverPath,
+    source: mirror.source,
+  })
+  if (signature === lastMirrorSignature) return mirrorWriteChain
+  lastMirrorSignature = signature
+  mirrorWriteChain = mirrorWriteChain.then(async () => {
+    const dir = FileManager.appGroupDocumentsDirectory
+    if (!dir) return
+    await FileManager.writeAsString(
+      Path.join(dir, LIVE_TIMER_FILE),
+      JSON.stringify(mirror)
+    )
+  })
+  return mirrorWriteChain
 }
 
 export async function readLiveTimerMirror(): Promise<LiveTimerMirror | null> {
