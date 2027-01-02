@@ -9,10 +9,18 @@ import { Path } from "scripting"
 declare const FileManager: any
 declare const UIImage: any
 
-// IGDB game_time_to_beats, main story only (hastily). Seconds.
+// Estimated main-story clear time, in seconds. Since v0.22.0 the
+// preferred source is HowLongToBeat's Main Story (comp_main); the
+// IGDB game_time_to_beats.hastily value is kept as a fallback when
+// HLTB has no confident match. The field name `hastily` predates
+// HLTB and is kept so old data/backups read unchanged; it simply
+// holds the estimate in seconds whichever source it came from.
 export type TimeToBeat = {
   hastily: number
   count?: number // number of user submissions behind the estimate
+  source?: "hltb" | "igdb" // undefined = pre-v0.22.0 IGDB value
+  hltbId?: number // HowLongToBeat game id, when source is "hltb"
+  hltbName?: string // matched HLTB entry name, for display/debugging
 }
 
 export type Game = {
@@ -29,10 +37,20 @@ export type Game = {
   // "Nintendo". undefined = not fetched yet (pre-v0.4.1 registrations
   // and manual entries); [] = fetched, IGDB has no such company.
   companies?: string[]
-  // Estimated main-story clear time from IGDB. undefined = not fetched
-  // yet (pre-v0.5.0 registrations and manual entries); null = fetched,
-  // IGDB has no time-to-beat data for it.
+  // Estimated main-story clear time. undefined = not fetched yet
+  // (pre-v0.5.0 registrations and manual entries); null = fetched,
+  // no estimate available. Since v0.22.0 HowLongToBeat is preferred
+  // and IGDB is the fallback (see TimeToBeat.source).
   timeToBeat?: TimeToBeat | null
+  // True once HowLongToBeat has been checked for this game (hit or
+  // miss), so the launch backfill does not re-search games HLTB has
+  // no match for on every launch. A game whose timeToBeat.source is
+  // "hltb" is done regardless. Cleared when the game is replaced via
+  // IGDB re-search in the edit sheet.
+  hltbChecked?: boolean
+  // IGDB first release year, kept for HLTB matching (same-name
+  // reboots) and possible future display. undefined = unknown.
+  releaseYear?: number
   coverFile?: string // file name under covers/
   coverUrl?: string // remote URL kept for re-download / backup restore
   // Dominant cover color (#rrggbb, saturation/lightness adjusted for
@@ -465,6 +483,25 @@ function sanitize(raw: any): PlayLogData {
           const { coverColor, coverColorKey, ...rest } = g
           g = rest
         }
+        // Only `hltbChecked: true` survives; anything else means the
+        // HLTB backfill still has to check this game.
+        if (g.hltbChecked !== true && g.hltbChecked !== undefined) {
+          const { hltbChecked, ...rest } = g
+          g = rest
+        }
+        // releaseYear only survives as a plausible year number.
+        if (
+          g.releaseYear !== undefined &&
+          !(
+            typeof g.releaseYear === "number" &&
+            Number.isInteger(g.releaseYear) &&
+            g.releaseYear >= 1950 &&
+            g.releaseYear <= 2100
+          )
+        ) {
+          const { releaseYear, ...rest } = g
+          g = rest
+        }
         // Validate timeToBeat so a hand-edited / old backup can't put
         // junk into the detail screen. Invalid shapes become undefined
         // (= not fetched) so the backfill can fetch a clean value.
@@ -484,6 +521,21 @@ function sanitize(raw: any): PlayLogData {
             t.count >= 0
           ) {
             clean.count = Math.round(t.count)
+          }
+          if (t.source === "hltb" || t.source === "igdb") {
+            clean.source = t.source
+          }
+          if (clean.source === "hltb") {
+            if (
+              typeof t.hltbId === "number" &&
+              Number.isInteger(t.hltbId) &&
+              t.hltbId > 0
+            ) {
+              clean.hltbId = t.hltbId
+            }
+            if (typeof t.hltbName === "string" && t.hltbName) {
+              clean.hltbName = t.hltbName
+            }
           }
           return { ...g, timeToBeat: clean }
         }

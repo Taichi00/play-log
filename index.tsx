@@ -113,6 +113,7 @@ import {
   saveCredentials,
   searchGames,
 } from "./igdb"
+import { fetchHltbTimeToBeat } from "./hltb"
 import { PlayLiveActivity, PlayState } from "./live_activity"
 import { MEDAL_OUTLINE_PNG_BASE64 } from "./medal"
 
@@ -554,6 +555,9 @@ type Ctx = {
   // 絞り込み・検索・クリアフィルター適用後の表示中ゲームidを、
   // 自分のpathキーと一緒にAppへ渡す（v0.19.0）。
   reportVisibleGames: (pageKey: string, gameIds: string[]) => void
+  // 推定クリア時間のHowLongToBeat補完を今すぐ回す（登録・編集直後）。
+  // 実行中なら何もしない。未チェックのゲームだけが対象（v0.22.0）。
+  refreshHltb: () => void
 }
 
 function App() {
@@ -658,7 +662,12 @@ function App() {
       }
       intentReadyRef.current = true
       void migrateCoversToHiRes()
-      void backfillGameMeta()
+      // IGDB補完（ジャンル等＋推定時間フォールバック）の後に
+      // HowLongToBeat補完を回し、推定時間をHLTB値へ差し替える。
+      void (async () => {
+        await backfillGameMeta()
+        await backfillHltb()
+      })()
     })()
   }, [])
 
@@ -834,6 +843,112 @@ function App() {
         return next
       }),
     })
+  }
+
+  // HowLongToBeat backfill (v0.22.0): replace the IGDB estimate
+  // with HLTB's Main Story for every game not checked yet, newest
+  // first, one search at a time with a pause between requests so
+  // HLTB is not hammered (cap per run; the rest continue on the
+  // next launch or after the next registration). A confident HLTB
+  // match replaces timeToBeat; a miss keeps the IGDB fallback (or
+  // null) and marks hltbChecked so it is not searched again.
+  // Network failure stops the batch without marking anything, so
+  // the next launch retries. Manual games are included; games
+  // whose only title is Japanese get their English name from IGDB
+  // first when credentials are available.
+  const hltbRunningRef = useRef(false)
+  async function backfillHltb() {
+    if (hltbRunningRef.current) return
+    hltbRunningRef.current = true
+    try {
+      const hasJapanese = (v: string) => /[぀-ヿ一-鿿]/.test(v)
+      let targets = dataRef.current.games
+        .filter(
+          (g) => g.timeToBeat?.source !== "hltb" && !g.hltbChecked
+        )
+        .sort((a, b) => b.createdAt - a.createdAt)
+      if (!targets.length) return
+
+      // Fill in English titles / release years from IGDB for the
+      // targets that need them for matching.
+      const nameTargets = targets.filter(
+        (g) =>
+          g.igdbId != null &&
+          ((!g.originalTitle && hasJapanese(g.title)) ||
+            g.releaseYear === undefined)
+      )
+      if (nameTargets.length && hasCredentials()) {
+        try {
+          const meta = await fetchGameMetaForGames(
+            nameTargets.map((g) => g.igdbId!)
+          )
+          const current = dataRef.current
+          update({
+            ...current,
+            games: current.games.map((g) => {
+              if (g.igdbId == null || !meta.has(g.igdbId)) return g
+              const m = meta.get(g.igdbId)!
+              return {
+                ...g,
+                originalTitle:
+                  g.originalTitle ||
+                  (m.name && m.name !== g.title ? m.name : undefined),
+                releaseYear: g.releaseYear ?? m.releaseYear,
+                genres: g.genres === undefined ? m.genres : g.genres,
+                companies:
+                  g.companies === undefined ? m.companies : g.companies,
+              }
+            }),
+          })
+          const byId = new Map(
+            dataRef.current.games.map((g) => [g.id, g])
+          )
+          targets = targets.map((g) => byId.get(g.id) ?? g)
+        } catch (e) {
+          // Proceed with whatever titles we already have.
+        }
+      }
+
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => setTimeout(resolve, ms))
+      let processed = 0
+      for (const target of targets) {
+        if (processed >= 40) break
+        const searchTitle = target.originalTitle || target.title
+        if (hasJapanese(searchTitle) && target.igdbId != null) {
+          // No English title yet (IGDB lookup failed or no
+          // credentials): leave unchecked for a later retry.
+          continue
+        }
+        let match
+        try {
+          match = await fetchHltbTimeToBeat(
+            searchTitle,
+            target.releaseYear
+          )
+        } catch (e) {
+          // Endpoint/network failure: stop here, retry next launch.
+          break
+        }
+        processed++
+        const current = dataRef.current
+        update({
+          ...current,
+          games: current.games.map((g) => {
+            if (g.id !== target.id) return g
+            if (g.timeToBeat?.source === "hltb") return g
+            return {
+              ...g,
+              hltbChecked: true,
+              timeToBeat: match ?? g.timeToBeat ?? null,
+            }
+          }),
+        })
+        await sleep(400)
+      }
+    } finally {
+      hltbRunningRef.current = false
+    }
   }
 
   function playState(
@@ -1097,6 +1212,9 @@ function App() {
       void requestDeleteGame(game)
     },
     setSelecting: setSelectingGames,
+    refreshHltb: () => {
+      void backfillHltb()
+    },
     reportVisibleGames: (pageKey, gameIds) => {
       setRouletteReport((prev) =>
         prev &&
@@ -4396,7 +4514,8 @@ function GameDetail({
       : "rgba(0,0,0,0.35)"
   const primaryBg = theme ? (theme.dark ? "#ffffff" : "#000000") : ACCENT
   const primaryFg = theme ? (theme.dark ? "#000000" : "#ffffff") : "#ffffff"
-  // Estimated main-story clear time (IGDB hastily) vs. own play time.
+  // Estimated main-story clear time (HowLongToBeat preferred,
+  // IGDB fallback) vs. own play time.
   const ttb = game.timeToBeat
   const playedSec = gameTotalSec(data, gameId)
   const ttbRatio = ttb ? playedSec / ttb.hastily : 0
@@ -4837,7 +4956,9 @@ function GameDetail({
               </Text>
               <Spacer />
               <Text font={11} foregroundStyle={fg2}>
-                IGDBの投稿データより
+                {ttb.source === "hltb"
+                  ? "HowLongToBeatより"
+                  : "IGDBの投稿データより"}
                 {ttb.count ? `・${ttb.count}件の投稿` : ""}
               </Text>
             </HStack>
@@ -5281,6 +5402,9 @@ function EditGameSheet({
           genres: selected.genres,
           companies: selected.companies,
           timeToBeat: selected.timeToBeat,
+          releaseYear: selected.releaseYear,
+          // 差し替えたゲームでHLTBを取り直せるよう未チェックに戻す。
+          hltbChecked: undefined,
         }
         // 別ゲームへ差し替えた場合だけカバーも差し替える。
         // 同じゲームの再選択や、編集中に候補適用済みの場合は
@@ -5301,6 +5425,7 @@ function EditGameSheet({
         ...ctx.data,
         games: ctx.data.games.map((g) => (g.id === game.id ? next : g)),
       })
+      if (selected) ctx.refreshHltb()
       haptic("success")
       onClose()
     } finally {
@@ -6113,11 +6238,14 @@ function AddGameSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         genres: selected ? selected.genres : undefined,
         companies: selected ? selected.companies : undefined,
         timeToBeat: selected ? selected.timeToBeat : undefined,
+        releaseYear: selected ? selected.releaseYear : undefined,
         coverUrl: selected ? selected.coverUrl : undefined,
         createdAt: Date.now(),
       }
       game.coverFile = await downloadCover(game.coverUrl, game.id)
       ctx.update({ ...ctx.data, games: [game, ...ctx.data.games] })
+      // 推定クリア時間をHowLongToBeat値へ差し替える（裏で取得）。
+      ctx.refreshHltb()
       haptic("success")
       onClose()
     } finally {
@@ -7023,7 +7151,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.20.2"
+            value="0.22.0"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7318,7 +7446,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.20.2</Text>
+          <Text>0.22.0</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>

@@ -194,7 +194,12 @@ function rowToCandidate(r: any): IgdbCandidate {
   }
 }
 
-export type GameMeta = { genres: string[]; companies: string[] }
+export type GameMeta = {
+  genres: string[]
+  companies: string[]
+  name?: string // IGDB primary (English) title, for HLTB matching
+  releaseYear?: number
+}
 
 // Genre + company names for already-registered games (v0.4.0/v0.4.1
 // backfill, one query for both). Returns a map for every requested id:
@@ -210,7 +215,8 @@ export async function fetchGameMetaForGames(
     const chunk = unique.slice(i, i + 100)
     const rows = await igdbQuery(
       "games",
-      "fields genres.name, involved_companies.company.name, " +
+      "fields name, first_release_date, genres.name, " +
+        "involved_companies.company.name, " +
         "involved_companies.developer, involved_companies.publisher; " +
         `where id = (${chunk.join(",")}); limit 100;`
     )
@@ -223,6 +229,11 @@ export async function fetchGameMetaForGames(
       result.set(id, {
         genres: row ? genreNames(row) : [],
         companies: row ? companyNames(row) : [],
+        name: row && typeof row.name === "string" ? row.name : undefined,
+        releaseYear:
+          row && row.first_release_date
+            ? new Date(row.first_release_date * 1000).getFullYear()
+            : undefined,
       })
     }
   }
@@ -230,7 +241,9 @@ export async function fetchGameMetaForGames(
 }
 
 // Estimated main-story clear time (game_time_to_beats.hastily, in
-// seconds) for the given games. Only hastily + count are kept.
+// seconds) for the given games. Since v0.22.0 this is the fallback
+// behind HowLongToBeat (see hltb.ts); entries are tagged
+// source: "igdb" so the HLTB backfill knows they can be replaced.
 // Returns a map for every requested id: null when IGDB has no data
 // (or no usable hastily value), so callers can mark those as done.
 // Throws on network/auth failure, leaving games untouched for a
@@ -251,7 +264,7 @@ export async function fetchTimeToBeatForGames(
     for (const r of rows) {
       if (!r || typeof r.game_id !== "number") continue
       if (typeof r.hastily !== "number" || !(r.hastily > 0)) continue
-      const entry: TimeToBeat = { hastily: r.hastily }
+      const entry: TimeToBeat = { hastily: r.hastily, source: "igdb" }
       if (typeof r.count === "number" && r.count >= 0) {
         entry.count = Math.round(r.count)
       }
