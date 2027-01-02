@@ -211,6 +211,27 @@ let resumeListenerRegistered = false
 let resumeListenerError = ""
 const resumeDiagnosticListeners = new Set<() => void>()
 
+// Live Activityの一時停止ボタンで最小化される件の切り分け用
+// （v0.22.1）。onMinimizeの発生時刻を共有ストレージに残し、
+// Intent側の実行記録（INTENT_DIAG_KEY、先頭がISO時刻）と
+// 突き合わせられるようにする。
+const MINIMIZE_DIAG_KEY = "playlogMinimizeDiag"
+let minimizeListenerRegistered = false
+let minimizeListenerError = ""
+
+function readMinimizeDiagnostic(): { count: number; lastAt: number } {
+  try {
+    const raw = Storage.get(MINIMIZE_DIAG_KEY, { shared: true })
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw
+    if (parsed && typeof parsed.count === "number") {
+      return { count: parsed.count, lastAt: parsed.lastAt || 0 }
+    }
+  } catch (e) {
+    // 診断は本体を壊さない。
+  }
+  return { count: 0, lastAt: 0 }
+}
+
 function registerResumeDiagnostics() {
   if (resumeListenerRegistered) return
   try {
@@ -238,6 +259,29 @@ function registerResumeDiagnostics() {
     resumeListenerRegistered = true
   } catch (e) {
     resumeListenerError = e instanceof Error ? e.message : String(e)
+  }
+  try {
+    const scriptApi = Script as any
+    if (typeof scriptApi.onMinimize !== "function") {
+      minimizeListenerError = "Script.onMinimize がありません"
+      return
+    }
+    scriptApi.onMinimize(() => {
+      try {
+        const prev = readMinimizeDiagnostic()
+        Storage.set(
+          MINIMIZE_DIAG_KEY,
+          JSON.stringify({ count: prev.count + 1, lastAt: Date.now() }),
+          { shared: true }
+        )
+      } catch (e) {
+        // 診断は本体を壊さない。
+      }
+      resumeDiagnosticListeners.forEach((listener) => listener())
+    })
+    minimizeListenerRegistered = true
+  } catch (e) {
+    minimizeListenerError = e instanceof Error ? e.message : String(e)
   }
 }
 
@@ -7151,7 +7195,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.22.0"
+            value="0.22.1"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7446,7 +7490,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.22.0</Text>
+          <Text>0.22.1</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
@@ -7547,6 +7591,22 @@ function SettingsDiagPage({ ctx }: { ctx: Ctx }) {
         <LabeledContent title="resume件数">
           <Text>{resumeDiagnosticCount}件</Text>
         </LabeledContent>
+        <LabeledContent title="onMinimize登録">
+          <Text>
+            {minimizeListenerRegistered
+              ? "登録済み"
+              : `未登録${minimizeListenerError ? `（${minimizeListenerError}）` : ""}`}
+          </Text>
+        </LabeledContent>
+        <LabeledContent title="最小化件数">
+          <Text>{readMinimizeDiagnostic().count}件</Text>
+        </LabeledContent>
+        <Text font={13}>
+          直近の最小化:{" "}
+          {readMinimizeDiagnostic().lastAt
+            ? diagnosticDateTime(readMinimizeDiagnostic().lastAt)
+            : "未記録"}
+        </Text>
         {resumeDiag ? (
           <Group>
             <Text font={13}>
