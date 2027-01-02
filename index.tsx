@@ -4537,7 +4537,21 @@ function GameDetail({
     | { kind: "clear" }
     | { kind: "adjust" }
   const [detailSheet, setDetailSheet] = useState<DetailSheet | null>(null)
-  const closeSheet = () => setDetailSheet(null)
+  // シートを閉じた直後のツールバー／メニューアクションを無視する
+  // ガード（v0.22.6）。ellipsisメニューから開いた50%シートの保存
+  // ボタンは画面中央右にあり、背面に残ったメニューの最下段項目
+  // （クリア記録後は「クリア記録を取り消す」）と位置が重なるため、
+  // 保存タップがシートを閉じた直後にメニュー項目へ抜けて確認
+  // ダイアログが出ることがあった。閉じてから700ms以内のアクション
+  // はタップスルーとみなして捨てる。メニューを開き直して項目を
+  // 選ぶ通常操作は700msでは間に合わないため影響しない。
+  const sheetClosedAtRef = useRef(0)
+  const closeSheet = () => {
+    sheetClosedAtRef.current = Date.now()
+    setDetailSheet(null)
+  }
+  const tapThroughBlocked = () =>
+    Date.now() - sheetClosedAtRef.current < 700
   const coverFile = game ? coverPath(game) : undefined
   const coverUrl = game?.coverUrl
   // Include coverUrl in the key: changing the cover overwrites the same
@@ -4708,6 +4722,7 @@ function GameDetail({
               title=""
               systemImage="pencil"
               action={() => {
+                if (tapThroughBlocked()) return
                 haptic("light")
                 setDetailSheet({ kind: "edit" })
               }}
@@ -4724,6 +4739,7 @@ function GameDetail({
                 title={isCleared(game) ? "クリア記録を変更" : "クリアを記録"}
                 systemImage="trophy"
                 action={() => {
+                  if (tapThroughBlocked()) return
                   haptic("light")
                   setDetailSheet({ kind: "clear" })
                 }}
@@ -4732,6 +4748,7 @@ function GameDetail({
                 title="プレイ時間を上書き"
                 systemImage="slider.horizontal.3"
                 action={() => {
+                  if (tapThroughBlocked()) return
                   haptic("light")
                   setDetailSheet({ kind: "adjust" })
                 }}
@@ -4740,6 +4757,7 @@ function GameDetail({
                 title={dormantNow ? "休眠を解除" : "休眠する"}
                 systemImage={dormantNow ? "sun.max" : "moon.zzz"}
                 action={() => {
+                  if (tapThroughBlocked()) return
                   // 切り替え日時をイベントとして記録する（v0.15.0）。
                   // 履歴から日時編集・取り消しができる。
                   const event: DormantEvent = {
@@ -4764,6 +4782,7 @@ function GameDetail({
                   systemImage="trophy.fill"
                   role="destructive"
                   action={() => {
+                    if (tapThroughBlocked()) return
                     haptic("light")
                     void (async () => {
                       const ok = await Dialog.confirm({
@@ -7288,7 +7307,7 @@ function SettingsTab({ ctx }: { ctx: Ctx }) {
             icon="info.circle.fill"
             color="#0984E3"
             title="PlayLogについて"
-            value="0.22.5"
+            value="0.22.6"
             onTap={() => push("about")}
           />
           <SettingsNavRow
@@ -7583,7 +7602,7 @@ function SettingsAboutPage({ ctx }: { ctx: Ctx }) {
     >
       <Section>
         <LabeledContent title="バージョン">
-          <Text>0.22.5</Text>
+          <Text>0.22.6</Text>
         </LabeledContent>
         <LabeledContent title="登録ゲーム">
           <Text>{ctx.data.games.length}本</Text>
